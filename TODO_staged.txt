@@ -10,9 +10,9 @@ Stage 1 - Fast fixes:
 Stage 2 - High priority (changes first, then additions):
 -Secure routes with sensitive data (eg. /api/orders), including order ownership checks x
 -Fix used parts additional details x
--Add a normalized order_items table and migrate from orders.Items (before receipt/order changes below)
+-Add a normalized order_items table and migrate from orders.Items (before receipt/order changes below) x
 -Show the labour cost separately in the receipt
--Add a way to revoke tokens, check autofixari flow
+-Add a way to revoke tokens, check af/gps flow
 -Add addresses to orders (store billing/shipping address snapshots)
 -Create a receipt file even when failed payment
 
@@ -22,7 +22,7 @@ Stage 3 - Remaining work (changes first, then additions):
 -Clean up React warnings
 -In cart, remove stuff like Table + ID (eg. Cpu 126) and tidy up the expanded view
 -Set up CMS texts -> finish EN/FI texts, fix route/identifier loading, finish renderContent coverage
--Change users.Activated to statuses, check AutoFixari flow
+-Change users.Activated to statuses, check af/gps flow
 -For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table)
 -Set up custom confirmation prompts (use in eg. computerwizard/wizard)
 -Add contact & about us pages
