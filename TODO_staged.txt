@@ -34,7 +34,7 @@ Stage 4 - Styling
 -Mirror db styling & conventions used in AF/GPS (column types, coallitions, etc.)
 
 
-Optional - Later, after stages 1-3:
+Optional - Later, after stages 1-4:
 -deep dive check into React Suspense -> can it be used here?
 -Separate server functions from server routes (optional, later)
 -Redis caching (optional, later)
