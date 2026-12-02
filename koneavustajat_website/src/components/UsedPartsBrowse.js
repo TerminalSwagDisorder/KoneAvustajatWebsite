@@ -111,11 +111,20 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 	};
 
 	const handleAddToCompletedBuild = (item) => {
-		const newItem = {
-			...item,
-			table: "usedParts",
-		};
-		dispatch(addToCompletedBuild(newItem));
+		const table = partTypeIDMapping[item.PartTypeID];
+
+		if (!table) {
+			displayError("Unknown used part type");
+			return;
+		}
+
+		dispatch(addToCompletedBuild({
+			table: table,
+			partData: {
+				...item,
+				table: "usedParts"
+			}
+		}));
 	};
 
 	const handlePagination = async () => {

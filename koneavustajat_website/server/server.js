@@ -1094,8 +1094,17 @@ const addressSchema = Joi.object({
 			"any.required": "Current password is required"
 		})
 });
-
 const orderSchema = Joi.object({
+	TotalPrice: Joi.number().min(0).optional(),
+	OrderOnly: Joi.boolean().default(false),
+	Items: Joi.array()
+		.items(Joi.object().unknown(true))
+		.min(1)
+		.max(100)
+		.required()
+});
+
+const fullOrderSchema = Joi.object({
 	OrderID: Joi.number().optional(),
 	OrderTypeID: Joi.number().optional(),
 	CustomerID: Joi.number().optional(),
@@ -1105,7 +1114,7 @@ const orderSchema = Joi.object({
 	TotalPrice: Joi.number().optional(),
 	OrderOnly: Joi.boolean().optional(),
 	Currency: Joi.string().trim().max(10).optional(),
-	Items: Joi.array().items(Joi.object().optional()).optional(),
+	// Items: Joi.array().items(Joi.object().optional()).optional(),
 	PaymentMethod: Joi.string().trim().max(255).optional(),
 	PaymentProvider: Joi.string().trim().max(255).optional(),
 	TransactionID: Joi.string().trim().max(255).optional().allow(null),
@@ -1159,6 +1168,15 @@ const orderSearchSchema = Joi.object({
 });
 
 const adminOrderUpdateSchema = Joi.object({
+	Status: Joi.string().trim()
+		.valid("verifying", "processing", "completed", "failed", "canceled")
+		.optional(),
+	PaymentStatus: Joi.string().trim()
+		.valid("verifying", "paid", "unpaid", "failed", "canceled")
+		.optional()
+}).min(1);
+
+const fullAdminOrderUpdateSchema = Joi.object({
 	Status: Joi.string().trim().valid("verifying", "processing", "completed", "failed", "canceled").max(20).optional().messages({
 		"string.base": "Status must be a string",
 		"string.empty": "Status cannot be empty",
@@ -1173,7 +1191,7 @@ const adminOrderUpdateSchema = Joi.object({
 		"string.base": "Currency must be a string",
 		"string.empty": "Currency cannot be empty",
 	}),
-	Items: Joi.array().items(Joi.object().optional()).optional(),
+	// Items: Joi.array().items(Joi.object().optional()).optional(),
 	PaymentStatus: Joi.string().trim().valid("verifying", "paid", "unpaid", "failed", "canceled").max(20).optional().messages({
 		"string.base": "PaymentStatus must be a string",
 		"string.empty": "PaymentStatus cannot be empty",
@@ -3925,117 +3943,220 @@ const clearRateLimit = async (req, limiter = generalRateLimiter) => {
 	}
 };
 
+const orderPartTables = ["chassis", "cpu", "cpu_cooler", "gpu", "memory", "motherboard", "psu", "storage"];
+
+const invalidOrderItem = (message) => {
+	return Object.assign(new Error(message), { statusCode: 400 });
+};
+
+const getPriceCents = (price) => {
+	const value = String(price);
+
+	if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(value)) {
+		throw invalidOrderItem("An item has an invalid price");
+	}
+
+	const [euros, cents = ""] = value.split(".");
+	return Number(euros) * 100 + Number(cents.padEnd(2, "0"));
+};
+
 const getPartIds = (items) => {
-	if (typeof items !== "object") {
-		throw new Error("Items are not an object!");
+	if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+		throw invalidOrderItem("An order must contain between 1 and 100 cart entries");
 	}
 
-	const completedBuildIds = [];
-	const otherIds = [];
-	for (const [index, item] of items.entries()) {
-		if (item.table === "completedBuild") {
-			for (const key in (item)) {
-				if (item[key] && (item[key].ID || item[key].PartID)) {
-					completedBuildIds.push({
-						ID: item[key].ID ?? item[key].PartID,
-						table: key
-					});
-				}
+	const references = [];
+	let hasBuild = false;
+
+	const addReference = (item, buildSlot = null) => {
+		if (!item || typeof item !== "object" || Array.isArray(item)) {
+			throw invalidOrderItem("Invalid order item");
+		}
+
+		if (!buildSlot && ![...orderPartTables, "usedParts"].includes(item.table)) {
+			throw invalidOrderItem("Invalid order item table");
+		}
+
+		const isUsedPart = item.table === "usedParts" || (buildSlot !== null && item.PartID != null);
+		const sourceTable = isUsedPart ? "part_inventory" : buildSlot || item.table;
+		const sourceItemId = isUsedPart ? item.PartID : item.ID;
+		const quantity = item.quantity ?? 1;
+
+		if ((!orderPartTables.includes(sourceTable) && sourceTable !== "part_inventory") || (item.ID != null && item.PartID != null) || !Number.isSafeInteger(sourceItemId) || sourceItemId < 1 || sourceItemId > 2147483647) {
+			throw invalidOrderItem("Invalid order item source or ID");
+		}
+
+		if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647 || (buildSlot !== null && quantity !== 1)) {
+			throw invalidOrderItem("Invalid order item quantity");
+		}
+
+		references.push({
+			SourceTable: sourceTable,
+			SourceItemID: sourceItemId,
+			BuildSlot: buildSlot,
+			Quantity: quantity
+		});
+	};
+
+	for (const item of items) {
+		if (item?.table !== "completedBuild") {
+			addReference(item);
+			continue;
+		}
+
+		if (hasBuild || (item.quantity !== undefined && item.quantity !== 1)) {
+			throw invalidOrderItem("The cart supports one completed build per order");
+		}
+		hasBuild = true;
+
+		const startingLength = references.length;
+
+		for (const [key, part] of Object.entries(item)) {
+			if (["table", "totalPrice", "quantity"].includes(key)) continue;
+
+			if (!orderPartTables.includes(key)) {
+				throw invalidOrderItem("Invalid completed build slot");
 			}
-		} else if (item.ID || item.PartID) {
-			otherIds.push({ ID: item.ID || item.PartID, table: item.table, quantity: item.quantity || 1 });
+
+			addReference(part, key);
+		}
+
+		if (references.length === startingLength) {
+			throw invalidOrderItem("A completed build cannot be empty");
 		}
 	}
-	let ids = { completedBuild: completedBuildIds, other: otherIds };
 
-	return ids;
+	return references;
 };
 
-const processItems = async (items) => {
-	if (typeof items !== "object") {
-		throw new Error("Items are not an object!");
-	}
+const processItems = async (items, queryable = promisePool) => {
+	const references = getPartIds(items);
+	const orderItems = [];
 
-	const allItemIds = getPartIds(items);
-	const dbItems = [];
-	const completedBuildQueries = [];
-	const otherQueries = [];
-	
-	const allowedTables = ["chassis", "cpu", "cpu_cooler", "gpu", "memory", "motherboard", "psu", "storage", "usedParts"];
+	for (const reference of references) {
+		const isUsedPart = reference.SourceTable === "part_inventory";
+		const idColumn = isUsedPart ? "PartID" : "ID";
 
-	// Validate everything before starting any database queries.
-	for (const itemIds of Object.values(allItemIds)) {
-		for (const item of itemIds) {
-			if (!allowedTables.includes(item.table) || !Number.isSafeInteger(item.ID) || item.ID < 1) {
-				throw Object.assign(new Error("Invalid order item"), {
-					statusCode: 400
-				});
-			}
+		const [[product]] = await queryable.query("SELECT * FROM ?? WHERE ?? = ?", [
+			reference.SourceTable,
+			idColumn,
+			reference.SourceItemID
+		]);
 
-			if (item.quantity !== undefined && (!Number.isSafeInteger(item.quantity) || item.quantity < 1)) {
-				throw Object.assign(new Error("Invalid order item quantity"), {
-					statusCode: 400
-				});
-			}
+		if (!product) {
+			throw invalidOrderItem("An ordered product no longer exists");
 		}
-	}
 
-	for (const [key, itemIds] of Object.entries(allItemIds)) {
-		for (const item of Object.values(itemIds)) {
-			const table = item.table === "usedParts" ? "part_inventory" : item.table;
-			const idColumn = item.table === "usedParts" ? "PartID" : "ID";
-
-			const query = promisePool.query("SELECT * FROM ?? WHERE ?? = ?", [table, idColumn, item.ID]);
-
-			if (key === "completedBuild") {
-				completedBuildQueries.push(query);
-			} else {
-				otherQueries.push(query);
-			}
+		if (isUsedPart && Number(product.Available) !== 1) {
+			throw invalidOrderItem("An ordered used part is unavailable");
 		}
-	}
 
-	const completedBuildResults = await Promise.allSettled(completedBuildQueries);
-	const otherResults = await Promise.allSettled(otherQueries);
-
-	const allResults = { completedBuild: completedBuildResults, other: otherResults };
-
-	const completedBuildItems = {};
-	const otherItems = [];
-	
-	for (const [key, results] of Object.entries(allResults)) {
-		for (const [index, result] of results.entries()) {
-			if (result.status !== "fulfilled") {
-				throw new Error("An item was not found in the db!");
-			}
-
-			const dbItem = result.value[0][0];
-
-			if (allItemIds[key][index].ID !== (dbItem.ID || dbItem.PartID)) {
-				throw new Error("Item id of same index does not match!");
-			}
-
-			if (key === "completedBuild") {
-				completedBuildItems[allItemIds[key][index].table] = dbItem;
-			} else {
-				dbItem.quantity = allItemIds[key][index].quantity;
-				otherItems.push(dbItem);
-			}
+		if (isUsedPart && reference.BuildSlot && orderPartTables[Number(product.PartTypeID) - 1] !== reference.BuildSlot) {
+			throw invalidOrderItem("The used part does not match its build slot");
 		}
+
+		const unitPriceCents = getPriceCents(product.Price);
+		const { ID, PartID, Name, Manufacturer, Price, ...snapshotData } = product;
+
+		orderItems.push({
+			...reference,
+			Name: Name ?? "",
+			Manufacturer: Manufacturer ?? null,
+			UnitPrice: (unitPriceCents / 100).toFixed(2),
+			SnapshotData: JSON.stringify(snapshotData)
+		});
 	}
 
-	if (Object.values(completedBuildItems).length !== 0) {
-		const totalPrice = Object.values(completedBuildItems).map(item => item)
-			.filter(i => i && i.Price) // Filter out non-component entries
-			.reduce((acc, i) => acc + (parseFloat(i.Price) || 0), 0)
-		.toFixed(2);
-		completedBuildItems.totalPrice = totalPrice;
-	}
-
-	const parts = [{...completedBuildItems, table: "completedBuild"}, ...otherItems];
-
-	return parts;
+	return orderItems;
 };
+
+const insertOrderItems = async (connection, orderId, items) => {
+	const values = items.map((item) => [
+		orderId,
+		item.SourceTable,
+		item.SourceItemID,
+		item.BuildSlot,
+		item.Name,
+		item.Manufacturer,
+		item.Quantity,
+		item.UnitPrice,
+		item.SnapshotData
+	]);
+
+	await connection.query(
+		`INSERT INTO order_items
+			(OrderID, SourceTable, SourceItemID, BuildSlot,
+			Name, Manufacturer, Quantity, UnitPrice, SnapshotData)
+		VALUES ?`,
+		[values]
+	);
+};
+
+const formatOrderItems = (rows) => {
+	const items = [];
+	let completedBuild = null;
+	let buildTotalCents = 0;
+
+	for (const row of rows) {
+		const snapshot = typeof row.SnapshotData === "string" ? JSON.parse(row.SnapshotData) : row.SnapshotData;
+
+		const isUsedPart = row.SourceTable === "part_inventory";
+
+		const item = {
+			...snapshot,
+			[isUsedPart ? "PartID" : "ID"]: row.SourceItemID,
+			Name: row.Name,
+			Manufacturer: row.Manufacturer,
+			Price: row.UnitPrice,
+			quantity: row.Quantity,
+			table: isUsedPart ? "usedParts" : row.SourceTable
+		};
+
+		if (row.BuildSlot) {
+			if (!completedBuild) {
+				completedBuild = { table: "completedBuild" };
+				items.push(completedBuild);
+			}
+
+			completedBuild[row.BuildSlot] = item;
+			buildTotalCents += getPriceCents(row.UnitPrice) * row.Quantity;
+		} else {
+			items.push(item);
+		}
+	}
+
+	if (completedBuild) {
+		completedBuild.totalPrice = (buildTotalCents / 100).toFixed(2);
+	}
+
+	return items;
+};
+
+// Call only after the caller has authorized access to these orders.
+const attachOrderItems = async (orders, queryable = promisePool) => {
+	const orderIds = [...new Set(orders.map((order) => order.OrderID).filter((id) => id != null))];
+
+	if (orderIds.length === 0) {
+		return orders.map((order) => ({ ...order, Items: [] }));
+	}
+
+	const [rows] = await queryable.query(
+		"SELECT * FROM order_items WHERE OrderID IN (?) ORDER BY OrderID, (BuildSlot IS NULL), OrderItemID",
+		[orderIds]
+	);
+
+	const itemsByOrder = new Map(orderIds.map((id) => [id, []]));
+
+	for (const row of rows) {
+		itemsByOrder.get(row.OrderID).push(row);
+	}
+
+	return orders.map((order) => ({
+		...order,
+		Items: formatOrderItems(itemsByOrder.get(order.OrderID) || [])
+	}));
+};
+
 
 const parseJson = (data) => {
 	if (typeof data !== "object") {
@@ -5103,12 +5224,7 @@ app.get("/api/profile/orders", authenticateSession, async (req, res) => {
 			return res.status(404).json({ message: "No orders found" });
 		}
 
-		// Items needs to be parsed
-		const parseInventory = orders.map((item) => ({
-			...item,
-			Items: item.Items ? JSON.parse(item.Items) : null
-		}));
-
+		const parseInventory = await attachOrderItems(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5135,12 +5251,7 @@ app.get("/api/profile/orders/:id", idValidator, authenticateSession, async (req,
 			return res.status(404).json({ message: "No orders found" });
 		}
 
-		// Items needs to be parsed
-		const parseInventory = orders.map((item) => ({
-			...item,
-			Items: item.Items ? JSON.parse(item.Items) : null
-		}));
-
+		const parseInventory = await attachOrderItems(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5684,12 +5795,7 @@ app.get("/api/orders", authenticateAdmin, routePagination, async (req, res) => {
 	try {
 		const [orders] = await promisePool.query(sql, [items, offset]);
 
-		// Items needs to be parsed
-		const parseInventory = orders.map((item) => ({
-			...item,
-			Items: item.Items ? JSON.parse(item.Items) : null
-		}));
-
+		const parseInventory = await attachOrderItems(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5697,72 +5803,105 @@ app.get("/api/orders", authenticateAdmin, routePagination, async (req, res) => {
 	}
 });
 
-app.get("/api/orders/:id", authenticateSession, idValidator, authorizeOrder(true), (req, res) => {
-	return res.status(200).json([{
-		...req.order,
-		Items: parseJson(req.order.Items)
-	}]);
+app.get("/api/orders/:id", authenticateSession, idValidator, authorizeOrder(true), async (req, res) => {
+	try {
+		const orders = await attachOrderItems([req.order]);
+		return res.status(200).json(orders);
+	} catch (error) {
+		const [status, message] = handleServerError(error);
+		return res.status(status).json({ message: message });
+	}
 });
 
 app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authenticateSession, formFieldsValidator(orderSchema), async (req, res) => {
 	console.log("API add order accessed");
-
+	
 	const userId = req.user.UserID;
-	const jsonFormFields = req.validatedForm;
-	const { TotalPrice, Items, OrderOnly } = jsonFormFields;
-	const currency = "eur";
-	const allowedFields = ["Items"];
-	const customerSql = "SELECT * FROM customers WHERE UserID = ?";
+	const { TotalPrice, Items, OrderOnly } = req.validatedForm;
+
+	let connection;
+	let paymentIntent;
+	let orderSaved = false;
 
 	try {
-		if (!TotalPrice || !Items) {
-			return res.status(400).json({ message: "All required form fields were not provided" });
-		}
+		const [[customer]] = await promisePool.query("SELECT * FROM customers WHERE UserID = ?", [userId]);
 
-		const [customer] = await promisePool.query(customerSql, [userId]);
-		if (!customer.length) {
+		if (!customer) {
 			return res.status(401).json({ message: "User is not a customer!" });
 		}
 
-		//console.log(jsonFormFields);
-		//console.log(Items);
-		
-		const dbItems = await processItems(Items);
-		if (!dbItems) {
-			return res.status(400).json({ message: "Something went wrong while processing items!" });
-		}
-		
-		//console.log("\nItems:", Items);
-		//console.log("\ndbItems:", dbItems);
+		const orderItems = await processItems(Items);
 
-		const calculatedPrice = dbItems.map(item => item)
-			.filter(i => i && i.Price || i.totalPrice)
-			.reduce((acc, i) => acc + (parseFloat(i.Price || i.totalPrice) || 0) * parseInt(i.quantity || 1), 0)
-		.toFixed(2);
-		
-		if (Math.abs(TotalPrice - calculatedPrice) > 1.00) {
+		const subtotalCents = orderItems.reduce(
+			(total, item) => total + getPriceCents(item.UnitPrice) * item.Quantity,
+			0
+		);
+
+		if (!Number.isSafeInteger(subtotalCents) || subtotalCents <= 0 || subtotalCents > 9999999999) {
+			throw invalidOrderItem("Invalid order total");
+		}
+
+		const calculatedPrice = (subtotalCents / 100).toFixed(2);
+
+		if (TotalPrice !== undefined && Math.abs(TotalPrice - Number(calculatedPrice)) > 1) {
 			console.log(`Price was not as expected from user ${userId}`);
 		}
-		
-		const paymentIntent = await createPaymentIntent(calculatedPrice, currency, customer[0]);
-		
-		let insertQuery = `INSERT INTO orders SET `;
-		let queryParams = [];
 
-		// OrderID, OrderTypeID, CustomerID, ReceiptID, OrderDate, Status, TotalPrice, Currency, Items, PaymentMethod, PaymentProvider, TransactionID, PaymentStatus, PaymentDate, ModifiedAt
-		insertQuery += " Items = ?, CustomerID = ?, TotalPrice = ?, OrderTypeID = ?, ReceiptID = ?, Status = ?, Currency = ?, PaymentProvider = ?, TransactionID = ?, PaymentMethod = ?, PaymentStatus = ?";
-		
-		if (OrderOnly) {
-			queryParams.push(JSON.stringify(dbItems), parseInt(customer[0].CustomerID), paymentIntent.amount / 100, 1, generateReceiptId(customer[0].CustomerID), "verifying", paymentIntent.currency, null, null, null, "unpaid");
-		} else {
-			queryParams.push(JSON.stringify(dbItems), parseInt(customer[0].CustomerID), paymentIntent.amount / 100, 1, generateReceiptId(customer[0].CustomerID), "verifying", paymentIntent.currency, "stripe", paymentIntent.id, paymentIntent.payment_method_types, "unpaid");
+		paymentIntent = await createPaymentIntent(calculatedPrice, "eur", customer);
+
+		connection = await promisePool.getConnection();
+		await connection.beginTransaction();
+
+		const [result] = await connection.query(
+			`INSERT INTO orders
+				(CustomerID, TotalPrice, OrderTypeID, ReceiptID, Status,
+				Currency, PaymentProvider, TransactionID, PaymentMethod, PaymentStatus)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[
+				customer.CustomerID,
+				(paymentIntent.amount / 100).toFixed(2),
+				1,
+				generateReceiptId(customer.CustomerID),
+				"verifying",
+				paymentIntent.currency,
+				OrderOnly ? null : "stripe",
+				OrderOnly ? null : paymentIntent.id,
+				OrderOnly ? null : "card",
+				"unpaid"
+			]
+		);
+
+		await insertOrderItems(connection, result.insertId, orderItems);
+
+		await connection.commit();
+		orderSaved = true;
+
+		return res.status(200).json({
+			message: "Added order successfully",
+			id: result.insertId,
+			clientSecret: paymentIntent.client_secret
+		});
+	} catch (error) {
+		if (connection && !orderSaved) {
+			try {
+				await connection.rollback();
+			} catch (rollbackError) {
+				console.error("Order rollback failed:", rollbackError);
+			}
 		}
 
-		const [result] = await promisePool.query(insertQuery, queryParams);
-		return res.status(200).json({ message: "Added order successfully", id: result.insertId, clientSecret: paymentIntent.client_secret });
-	} catch (error) {
+		if (paymentIntent && !orderSaved) {
+			try {
+				await stripe.paymentIntents.cancel(paymentIntent.id);
+			} catch (cancelError) {
+				console.error("Could not cancel unused payment intent:", cancelError);
+			}
+		}
+
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
+	} finally {
+		connection?.release();
 	}
 });
 
@@ -5942,11 +6081,13 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 			});
 		}
 
+		const [receiptOrder] = await attachOrderItems([updatedOrder]);
+
 		const receipt = await generateReceipt(
-			updatedOrder,
+			receiptOrder,
 			customer,
-			parseJson(updatedOrder.Items),
-			updatedOrder.TotalPrice,
+			receiptOrder.Items,
+			receiptOrder.TotalPrice,
 			paymentIntent
 		);
 
@@ -5968,15 +6109,16 @@ app.get("/api/users/customers", authenticateAdmin, routePagination, async (req, 
 	console.log("API inventory accessed");
 
 	const { items, offset } = req.pagination;
-	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.Items, o.PaymentMethod, o.PaymentStatus 
+	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
 	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LEFT JOIN orders o ON c.CustomerID = o.CustomerID LIMIT ? OFFSET ?`;	
 	//const sql = `SELECT c.*, u.*, a.* FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LIMIT ? OFFSET ?`;
 
 	try {
 		const [customers] = await promisePool.query(sql, [items, offset]);
+		const customersWithItems = await attachOrderItems(customers);
 
 		// Separate userdata from customer data
-		const parseCustomers = customers.map((item) => {
+		const parseCustomers = customersWithItems.map((item) => {
 			const {
 				Name,
 				Gender,
@@ -6207,7 +6349,7 @@ app.get("/api/users/customers/:id", authenticateAdmin, idValidator, async (req, 
 	console.log("API search customer by id accessed");
 
 	const id = req.validatedId;
-	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.Items, o.PaymentMethod, o.PaymentStatus 
+	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
 	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LEFT JOIN orders o ON c.CustomerID = o.CustomerID WHERE c.CustomerID = ?`;
 	//const sql = `SELECT c.*, u.*, a.* FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID WHERE c.CustomerID = ? `;
 
@@ -6989,15 +7131,40 @@ app.get("/api/admin/orders", authenticateAdmin, routePagination, routeOrderBy, t
 	}
 
 	for (let [column, value] of Object.entries(searchTerms)) {
-		if (!ignoreColumns.includes(column)) {
-			if (searchTerms.strict && searchTerms.strict === true) {
-				searchQuery += ` AND ${column} ${notOperator}= ?`;
-			} else {
-				value = `%${value}%`;
-				searchQuery += ` AND ${column} ${notOperator}LIKE ?`;
-			}
-			sqlParams.push(value);
+		if (ignoreColumns.includes(column)) continue;
+
+		if (column === "Items") {
+			const operator = searchTerms.strict ? "=" : "LIKE";
+			const itemValue = searchTerms.strict ? value : `%${value}%`;
+
+			searchQuery += ` AND ${searchTerms.inverted ? "NOT " : ""}EXISTS (
+				SELECT 1 FROM order_items oi
+				WHERE oi.OrderID = orders.OrderID
+					AND (
+						oi.Name ${operator} ?
+						OR COALESCE(oi.Manufacturer, '') ${operator} ?
+						OR oi.SnapshotData ${operator} ?
+					)
+			)`;
+
+			sqlParams.push(itemValue, itemValue, itemValue);
+			continue;
 		}
+
+		if (searchTerms.strict) {
+			searchQuery += ` AND ${column} ${notOperator}= ?`;
+		} else {
+			value = `%${value}%`;
+			searchQuery += ` AND ${column} ${notOperator}LIKE ?`;
+		}
+
+		sqlParams.push(value);
+	}
+
+	if (orderBy.some((item) => item.column.toLowerCase() === "items")) {
+		return res.status(400).json({
+			message: "Sorting by order items is not supported"
+		});
 	}
 
 	if (orderBy && orderBy.length !== 0) {
@@ -7013,10 +7180,7 @@ app.get("/api/admin/orders", authenticateAdmin, routePagination, routeOrderBy, t
 	try {
 		const [orders] = await promisePool.query(sql, sqlParams);
 
-		const parseInventory = orders.map((item) => ({
-			...item,
-			Items: item.Items ? JSON.parse(item.Items) : null
-		}));
+		const parseInventory = await attachOrderItems(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -7036,7 +7200,7 @@ app.patch("/api/admin/orders/update/:id", rateLimitRoute(adminDataManipulationRa
 			return res.status(404).json({ message: "Order does not exist" });
 		}
 		
-		const allowedFields = ["Status", "TotalPrice", "Currency", "Items", "PaymentStatus"]; 
+		const allowedFields = ["Status", "PaymentStatus"];
 
 		let updateQuery = "UPDATE orders SET ";
 		let queryParams = [];
