@@ -3410,6 +3410,20 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 	const address = `${customer.Street || ""}, ${customer.City || ""}, ${customer.State || ""}, ${customer.PostalCode || ""}`;
 	const receiptPath = path.join(__dirname, `../receipts/receipt_${result.ReceiptID}.pdf`);
 
+	const subtotalCents = items.reduce((total, item) => {
+		const isBuild = item.table === "completedBuild";
+		const price = isBuild ? item.totalPrice : item.Price;
+		const quantity = isBuild ? 1 : (item.quantity || 1);
+
+		return total + getPriceCents(price) * quantity;
+	}, 0);
+
+	const processingFeeCents = Math.min(Math.round(subtotalCents * 0.1), 20000);
+	
+	const taxPrice = ((Math.round(subtotalCents) * 0.255) / 100).toFixed(2);
+	const processingFee = (processingFeeCents / 100).toFixed(2);
+	const roundedTotal = (Math.round(subtotalCents) / 100).toFixed(2);
+
 	// Convert items to table rows
 	const tableBody = [
 		[
@@ -3515,7 +3529,7 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 				margin: [0, 20, 0, 20]
 			},
 			{
-				text: [{ text: "\nYhteensä (sis. ALV 25.5%):", bold: true }, ` ${calculatedPrice}€`],
+				text: [{ text: "\nTuotteet yhteensä (ilman ALV):", bold: true }, ` ${roundedTotal}€`, { text: "\nTuotteiden ALV (25,5 %):", bold: true }, ` ${taxPrice}€`, { text: "\nTyö- ja käsittelymaksu:", bold: true }, ` ${processingFee}€`, { text: "\nYhteensä (sis. ALV 25.5%):", bold: true }, ` ${calculatedPrice}€`],
 				style: "rightAlign"
 			},
 			{
