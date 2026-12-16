@@ -739,7 +739,7 @@ export const handleCredentialChange = async (event, formFields) => {
 		const data = await response.json();
 		
 		console.log("User updated successfully:", data);
-		return true;
+		return data;
     } catch (error) {
 		handleError(error.message || error);
     }

@@ -640,10 +640,18 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 			}
 
 			try {
-				const success = await handleCredentialChange(event, dataToSubmit);
-				if (success) {
-					await refreshProfileData();
+				const result = await handleCredentialChange(event, dataToSubmit);
+
+				if (result) {
 					closeForm();
+
+					if (result.loggedOut) {
+						handleUserChange(null);
+						displayError("Account details updated. Please sign in again.", "success");
+						navigate("/signin");
+					} else {
+						await refreshProfileData();
+					}
 				}
 			} catch (error) {
 				displayError(error);

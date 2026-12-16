@@ -381,28 +381,43 @@ const getPublicUser = (user) => ({
 	isAdmin: user.RoleID === 4
 });
 
+const resetRequestSession = async (req, res) => {
+	await new Promise((resolve, reject) => {
+		req.session.regenerate((error) => error ? reject(error) : resolve());
+	});
+
+	res.clearCookie("session-id", { path: "/" });
+};
+
+const getSessionUser = async (req, res) => {
+	const userId = req.session?.user?.UserID;
+	if (!userId) return null;
+
+	const [[user]] = await promisePool.query(
+		"SELECT * FROM users WHERE UserID = ?",
+		[userId]
+	);
+
+	if (!user || user.Activated !== 1 ||
+		!Number.isInteger(req.session.sessionVersion) ||
+		req.session.sessionVersion !== user.SessionVersion) {
+		await resetRequestSession(req, res);
+		return null;
+	}
+
+	return user;
+};
+
 const authenticateSession = async (req, res, next) => {
 	res.set("Cache-Control", "no-store");
 
-	const userId = req.session?.user?.UserID;
-
-	if (!userId) {
-		return res.status(401).json({ message: "Not authenticated" });
-	}
-
 	try {
-		const [[user]] = await promisePool.query(
-			"SELECT * FROM users WHERE UserID = ?",
-			[userId]
-		);
+		const user = await getSessionUser(req, res);
 
-		if (!user || user.Activated !== 1) {
-			return res.status(401).json({
-				message: "Account is unavailable or not activated"
-			});
+		if (!user) {
+			return res.status(401).json({ message: "Not authenticated" });
 		}
 
-		// Password is retained only for server-side password checks.
 		req.user = { ...user, isAdmin: user.RoleID === 4 };
 		req.session.user = getPublicUser(user);
 
@@ -476,14 +491,22 @@ const authorizeCount = (req, res, next) => {
 	return authenticateAdmin(req, res, next);
 };
 
-const unloggedOnly = (req, res, next) => {
-	//console.log(req.session)
-	if (req.session.user) {
-		return res.status(401).json({
-			message: "You cannot be logged to do this action"
+const unloggedOnly = async (req, res, next) => {
+	try {
+		if (await getSessionUser(req, res)) {
+			return res.status(401).json({
+				message: "You cannot be logged in to do this action"
+			});
+		}
+
+		return next();
+	} catch (error) {
+		console.error("Session authentication failed:", error);
+
+		return res.status(500).json({
+			message: "Could not verify authentication"
 		});
 	}
-	next();
 };
 
 ////////////////////////////////////////////////////////////////////
@@ -1213,6 +1236,21 @@ const emailTransactionSearchSchema = Joi.object({
 	strict: Joi.boolean().optional(),
 	inverted: Joi.boolean().optional(),
 	orderBy: Joi.array().items(Joi.object().optional()).optional(),
+});
+
+const adminTokenSchema = Joi.object({
+	Action: Joi.string().valid("revoke", "reissue").required(),
+	TokenType: Joi.when("Action", {
+		is: "reissue",
+		then: Joi.string().valid("activation", "admin_added_user").required(),
+		otherwise: Joi.string().valid(
+			"activation",
+			"password_reset",
+			"admin_added_user",
+			"session",
+			"all"
+		).required()
+	})
 });
 
 // Validators & searches
@@ -3901,6 +3939,111 @@ const hashToken = (token) => {
   return crypto.createHash("sha256").update(token).digest("hex");
 };
 
+const TOKEN_TYPES = {
+	activation: 1,
+	password_reset: 2,
+	admin_added_user: 3
+};
+
+const tokenError = (message = "Invalid, expired, used or revoked token") => {
+	return Object.assign(new Error(message), { statusCode: 400 });
+};
+
+const withUserTransaction = async (userId, action) => {
+	const connection = await promisePool.getConnection();
+
+	try {
+		await connection.beginTransaction();
+
+		const [[user]] = await connection.query(
+			"SELECT * FROM users WHERE UserID = ? FOR UPDATE",
+			[userId]
+		);
+
+		if (!user) throw tokenError("User does not exist");
+
+		const result = await action(connection, user);
+
+		await connection.commit();
+		return result;
+	} catch (error) {
+		await connection.rollback();
+		throw error;
+	} finally {
+		connection.release();
+	}
+};
+
+// Call these database helpers inside withUserTransaction().
+const revokeTokens = async (connection, userId, tokenTypeId = null) => {
+	let sql = `UPDATE tokens SET RevokedAt = NOW()
+		WHERE UserID = ? AND UsedAt IS NULL AND RevokedAt IS NULL`;
+
+	const params = [userId];
+
+	if (tokenTypeId !== null) {
+		sql += " AND TokenTypeID = ?";
+		params.push(tokenTypeId);
+	}
+
+	const [result] = await connection.query(sql, params);
+	return result.affectedRows;
+};
+
+const createToken = async (connection, userId, tokenTypeId) => {
+	if (!Object.values(TOKEN_TYPES).includes(tokenTypeId)) {
+		throw tokenError("Unsupported token type");
+	}
+
+	await revokeTokens(connection, userId, tokenTypeId);
+
+	const rawToken = generateToken();
+
+	await connection.query(
+		`INSERT INTO tokens (UserID, TokenTypeID, Token, ExpiresAt)
+		VALUES (?, ?, ?, NOW() + INTERVAL 1 HOUR)`,
+		[userId, tokenTypeId, hashToken(rawToken)]
+	);
+
+	return rawToken;
+};
+
+const revokeSessions = async (connection, userId) => {
+	await connection.query(
+		"UPDATE users SET SessionVersion = SessionVersion + 1 WHERE UserID = ?",
+		[userId]
+	);
+};
+
+const consumeToken = async (rawToken, tokenTypeId, action) => {
+	if (typeof rawToken !== "string" || !/^[a-f0-9]{64}$/.test(rawToken)) {
+		throw tokenError();
+	}
+
+	// Identify the owner here; validate the token with the guarded UPDATE below.
+	const [[token]] = await promisePool.query(
+		"SELECT TokenID, UserID FROM tokens WHERE Token = ? AND TokenTypeID = ? LIMIT 1",
+		[hashToken(rawToken), tokenTypeId]
+	);
+
+	if (!token) throw tokenError();
+
+	return withUserTransaction(token.UserID, async (connection, user) => {
+		const [result] = await connection.query(
+			`UPDATE tokens SET UsedAt = NOW()
+			WHERE TokenID = ? AND UsedAt IS NULL AND RevokedAt IS NULL
+			AND ExpiresAt > NOW()`,
+			[token.TokenID]
+		);
+
+		if (result.affectedRows !== 1) throw tokenError();
+
+		await revokeTokens(connection, user.UserID, tokenTypeId);
+
+		return action(connection, user);
+	});
+};
+
 const rateLimitRoute = (limiter = generalRateLimiter) => {
 	return async (req, res, next) => {
 		try {
@@ -4728,8 +4871,6 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 	console.log("API user signup accessed");
 
 	const { Name, Email, Password } = req.validatedForm;
-	const randomToken = generateToken();
-	const hashedToken = hashToken(randomToken);
 
 	try {
 		// Check if email exists
@@ -4745,10 +4886,14 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 		const [result] = await promisePool.query(insertSql, [Name, Email, hashedPassword, 2]); // 2 = Customer
 		const insertCustomer = "INSERT INTO customers (UserID) VALUES (?)";
 		const [customer] = await promisePool.query(insertCustomer, result.insertId);
-		
-		const insertToken = "INSERT INTO tokens (UserID, TokenTypeID, Token, ExpiresAt) VALUES (?, ?, ?, NOW() + INTERVAL 1 HOUR)";
-		const tokenParams = [result.insertId, 1, hashedToken];
-		const [token] = await promisePool.query(insertToken, tokenParams);
+
+		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
+			if (currentUser.Email !== Email) {
+				throw tokenError("Account details changed; please try again");
+			}
+
+			return createToken(connection, currentUser.UserID, TOKEN_TYPES.activation);
+		});
 		
 		const activationLink = `${corsUrl}/activate?activationToken=${randomToken}`;
 		
@@ -4801,46 +4946,26 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 	}
 });
 
-app.patch("/api/users/activate", unloggedOnly, async (req, res) => {
+app.patch("/api/users/activate", rateLimitRoute(criticalRateLimiter), unloggedOnly, async (req, res) => {
 	console.log("API user activation accessed");
-
-	const { activationToken } = req.query;
-
 	try {
-		if (!activationToken) {
-			return res.status(400).json({ message: "Activation token is missing" });
-		}
+		await consumeToken(req.query.activationToken, TOKEN_TYPES.activation, async (connection, user) => {
+			if (!user.Password) {
+				throw tokenError("Complete the invitation first");
+			}
 
-		const hashedToken = hashToken(activationToken);
-		
-		const tokenSql = "SELECT * FROM tokens WHERE Token = ? AND TokenTypeID = ? LIMIT 1";
-		const [[token]] = await promisePool.query(tokenSql, [hashedToken, 1]);
-		if (!token) {
-			return res.status(400).json({ message: "Invalid or expired activation token" });
-		}
-		
-		if (token.UsedAt !== null) {
-			return res.status(400).json({ message: "The token has already been used" });
-		}
+			await connection.query(
+				"UPDATE users SET Activated = 1 WHERE UserID = ?",
+				[user.UserID]
+			);
+		});
 
-		// Check if the token has expired
-		const now = new Date();
-		const expiresAt = new Date(token.ExpiresAt);
-		if (now > expiresAt) {
-			return res.status(400).json({ message: "Activation token has expired" });
-		}
-
-		// Update the user's record to mark as activated
-		const updateUserSql = "UPDATE users SET activated = ? WHERE UserID = ?";
-		await promisePool.query(updateUserSql, [true, token.UserID]);
-
-		const usedToken = "UPDATE tokens SET UsedAt = NOW() WHERE TokenID = ?";
-		await promisePool.query(usedToken, [token.TokenID]);
-
-		return res.status(200).json({ message: "Account activated successfully" });
+		return res.status(200).json({
+			message: "Account activated successfully"
+		});
 	} catch (error) {
 		const [status, message] = handleServerError(error);
-		return res.status(status).json({ message: message });
+		return res.status(status).json({ message });
 	}
 });
 
@@ -4849,40 +4974,31 @@ app.patch("/api/users/invite", rateLimitRoute(criticalRateLimiter), unloggedOnly
 
 	const { inviteToken } = req.query;
 	const { Password } = req.validatedForm;
-	const randomToken = generateToken();
-	const hashedNewToken = hashToken(randomToken);
 
 	try {
-		if (!inviteToken) {
-			return res.status(400).json({ message: "Invite token is missing" });
-		}
-
-		const hashedUserToken = hashToken(inviteToken);
-		
-		const tokenSql = "SELECT * FROM tokens WHERE Token = ? AND TokenTypeID = ? LIMIT 1";
-		const [[token]] = await promisePool.query(tokenSql, [hashedUserToken, 3]); // TokenTypeID 3 = admin_added_user / invite
-		if (!token) {
-			return res.status(400).json({ message: "Invalid or expired invite token" });
-		}
-
-		// Check if email exists
-		const emailCheckSql = "SELECT Name, Email FROM users WHERE UserID = ?";
-		const [[user]] = await promisePool.query(emailCheckSql, [token.UserID]);
-		if (!user) {
-			return res.status(409).json({ message: "One or more fields already in use" });
-		}
-
-		// Hash password & insert data into db
 		const hashedPassword = await bcrypt.hash(Password, 10);
-		const updateSql = "UPDATE users SET password = ? WHERE UserID = ?";
-		const [result] = await promisePool.query(updateSql, [hashedPassword, token.UserID]);
 
-		const usedToken = "UPDATE tokens SET UsedAt = NOW() WHERE TokenID = ?";
-		await promisePool.query(usedToken, [token.TokenID]);
-		
-		const insertToken = "INSERT INTO tokens (UserID, TokenTypeID, Token, ExpiresAt) VALUES (?, ?, ?, NOW() + INTERVAL 1 HOUR)";
-		const tokenParams = [token.UserID, 1, hashedNewToken]; // TokenTypeID 1 = activation
-		const [newToken] = await promisePool.query(insertToken, tokenParams);
+		const { user, randomToken } = await consumeToken(inviteToken, TOKEN_TYPES.admin_added_user, async (connection, user) => {
+			if (user.Password || user.Activated !== 0) {
+				throw tokenError("This invitation is no longer applicable");
+			}
+
+			await connection.query(
+				"UPDATE users SET Password = ? WHERE UserID = ?",
+				[hashedPassword, user.UserID]
+			);
+
+			await revokeTokens(connection, user.UserID);
+			await revokeSessions(connection, user.UserID);
+
+			const randomToken = await createToken(
+				connection,
+				user.UserID,
+				TOKEN_TYPES.activation
+			);
+
+			return { user, randomToken };
+		});
 		
 		const activationLink = `${corsUrl}/activate?activationToken=${randomToken}`;
 		
@@ -4917,10 +5033,10 @@ app.patch("/api/users/invite", rateLimitRoute(criticalRateLimiter), unloggedOnly
 			  </body>
 			</html>
 			`,
-			token.UserID
+			user.UserID
 		);
 		
-		return res.status(200).json({ message: "User finalized registration successfully", id: token.UserID });
+		return res.status(200).json({ message: "User finalized registration successfully", id: user.UserID });
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
@@ -4931,8 +5047,6 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 	console.log("API user forgot password accessed");
 
 	const { Email } = req.validatedForm;
-	const randomToken = generateToken();
-	const hashedToken = hashToken(randomToken);
 
 	try {
 		// Check if email exists
@@ -4942,9 +5056,13 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 			console.warn("Someone tried to password reset without an existing account!");
 			return res.status(200).json({ message: "If an account with that email exists, a reset link has been sent" });
 		}
-		const insertToken = "INSERT INTO tokens (UserID, TokenTypeID, Token, ExpiresAt) VALUES (?, ?, ?, NOW() + INTERVAL 1 HOUR)";
-		const tokenParams = [user.UserID, 2, hashedToken];
-		const [token] = await promisePool.query(insertToken, tokenParams);
+		const randomToken = await withUserTransaction(user.UserID, async (connection, currentUser) => {
+			if (currentUser.Email !== user.Email) {
+				throw tokenError("Account details changed; please try again");
+			}
+
+			return createToken(connection, currentUser.UserID, TOKEN_TYPES.password_reset);
+		});
 		
 		const passwordResetLink = `${corsUrl}/reset-password?passwordResetToken=${randomToken}`;
 		
@@ -4989,7 +5107,7 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 			console.log("Something went wrong when sending email!");
 		}
 		
-		return res.status(200).json({ message: "If an account with that email exists, a reset link has been sent", id: user.UserID });
+		return res.status(200).json({ message: "If an account with that email exists, a reset link has been sent" });
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
@@ -5002,42 +5120,24 @@ app.post("/api/users/resetpassword", rateLimitRoute(criticalRateLimiter), unlogg
 	const { Password, passwordResetToken } = req.validatedForm;
 
 	try {
-		if (!passwordResetToken) {
-			return res.status(400).json({ message: "Password reset token is missing" });
-		}
-		
-		const hashedToken = hashToken(passwordResetToken);
-		
-		const tokenSql = "SELECT * FROM tokens WHERE Token = ? AND TokenTypeID = ? LIMIT 1";
-		const [[token]] = await promisePool.query(tokenSql, [hashedToken, 2]);
-		if (!token) {
-			return res.status(400).json({ message: "Invalid password reset token" });
-		}
-
-		if (token.UsedAt !== null) {
-			return res.status(400).json({ message: "The token has already been used" });
-		}
-		
-		const emailCheckSql = "SELECT UserID, Email FROM users WHERE UserID = ?";
-		const [[user]] = await promisePool.query(emailCheckSql, [token.UserID]);
-		if (!user) {
-			return res.status(404).json({ message: "User does not exist" });
-		}
-
-		// Check if the token has expired
-		const now = new Date();
-		const expiresAt = new Date(token.ExpiresAt);
-		if (now > expiresAt) {
-			return res.status(400).json({ message: "Activation token has expired" });
-		}
-
 		const hashedPassword = await bcrypt.hash(Password, 10);
-		// Update the user's record to mark as activated
-		const updateUserSql = "UPDATE users SET Password = ? WHERE UserID = ?";
-		await promisePool.query(updateUserSql, [hashedPassword, token.UserID]);
 
-		const usedToken = "UPDATE tokens SET UsedAt = NOW() WHERE TokenID = ?";
-		await promisePool.query(usedToken, [token.TokenID]);
+		const user = await consumeToken(passwordResetToken, TOKEN_TYPES.password_reset, async (connection, user) => {
+			if (!user.Password) {
+				throw tokenError("Complete the invitation first");
+			}
+
+			await connection.query(
+				"UPDATE users SET Password = ? WHERE UserID = ?",
+				[hashedPassword, user.UserID]
+			);
+
+			await revokeTokens(connection, user.UserID, TOKEN_TYPES.password_reset);
+			await revokeTokens(connection, user.UserID, TOKEN_TYPES.admin_added_user);
+			await revokeSessions(connection, user.UserID);
+
+			return user;
+		});
 
 		const signinLink = `${corsUrl}/signin`;
 
@@ -5122,11 +5222,25 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 			return res.status(401).json({ message: "Email or password is incorrect" });
 		}
 
+		const sessionUser = await withUserTransaction(user.UserID, async (connection, currentUser) => {
+			if (currentUser.Activated !== 1 ||
+				currentUser.Password !== user.Password ||
+				currentUser.SessionVersion !== user.SessionVersion) {
+				throw tokenError("Account details changed; please sign in again");
+			}
+
+			await revokeTokens(connection, user.UserID, TOKEN_TYPES.activation);
+			await revokeTokens(connection, user.UserID, TOKEN_TYPES.admin_added_user);
+
+			return currentUser;
+		});
+
 		await new Promise((resolve, reject) => {
 			req.session.regenerate((error) => error ? reject(error) : resolve());
 		});
 
-		req.session.user = getPublicUser(user);
+		req.session.user = getPublicUser(sessionUser);
+		req.session.sessionVersion = sessionUser.SessionVersion;
 
 		await new Promise((resolve, reject) => {
 			req.session.save((error) => error ? reject(error) : resolve());
@@ -5150,7 +5264,7 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 
 		return res.status(200).json({
 			message: "Logged in successfully",
-			user: getPublicUser(user)
+			user: getPublicUser(sessionUser)
 		});
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5373,12 +5487,35 @@ app.patch("/api/profile", rateLimitRoute(dataManipulationRateLimiter), authentic
 		updateQuery += " WHERE UserID = ?";
 		queryParams.push(userId);
 
-		const [result] = await promisePool.query(updateQuery, queryParams);
+		const loggedOut = Boolean(hashedPassword) || (jsonFormFields.Email !== undefined && jsonFormFields.Email !== req.user.Email);
+
+		const result = await withUserTransaction(userId, async (connection, user) => {
+			if (user.Activated !== 1 ||
+				user.Password !== req.user.Password ||
+				user.SessionVersion !== req.session.sessionVersion) {
+				throw tokenError("Account details changed; please sign in again");
+			}
+
+			const [result] = await connection.query(updateQuery, queryParams);
+
+			if (loggedOut) {
+				await revokeTokens(connection, userId);
+				await revokeSessions(connection, userId);
+			}
+
+			return result;
+		});
+
 		if (result.affectedRows === 0) {
 			return res.status(404).json({ message: "Item not found" });
 		}
 
-		return res.status(200).json({ message: "User updated successfully" });
+		if (loggedOut) await resetRequestSession(req, res);
+
+		return res.status(200).json({
+			message: "User updated successfully",
+			loggedOut
+		});
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
@@ -6844,8 +6981,6 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 	console.log("API user signup accessed");
 
 	const { Name, Email, RoleID, Department } = req.validatedForm;
-	const randomToken = generateToken();
-	const hashedToken = hashToken(randomToken);
 	let insertUserRole;
 	let userRole;
 
@@ -6867,9 +7002,13 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 			[userRole] = await promisePool.query(insertUserRole, [result.insertId, Department]);
 		}
 		
-		const insertToken = "INSERT INTO tokens (UserID, TokenTypeID, Token, ExpiresAt) VALUES (?, ?, ?, NOW() + INTERVAL 1 HOUR)";
-		const tokenParams = [result.insertId, 3, hashedToken];
-		const [token] = await promisePool.query(insertToken, tokenParams);
+		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
+			if (currentUser.Email !== Email) {
+				throw tokenError("Account details changed; please try again");
+			}
+
+			return createToken(connection, currentUser.UserID, TOKEN_TYPES.admin_added_user);
+		});
 		
 		const activationLink = `${corsUrl}/invited-user?inviteToken=${randomToken}`;
 		
@@ -7094,16 +7233,104 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		updateQuery += " WHERE UserID = ?";
 		queryParams.push(userId);
 
-		const [result] = await promisePool.query(updateQuery, queryParams);
+		const { result, sessionsRevoked } = await withUserTransaction(userId, async (connection, user) => {
+			const sessionsRevoked = jsonFormFields.Activated !== undefined ||
+				(jsonFormFields.Email !== undefined && jsonFormFields.Email !== user.Email) ||
+				(jsonFormFields.RoleID !== undefined && jsonFormFields.RoleID !== user.RoleID);
+
+			const [result] = await connection.query(updateQuery, queryParams);
+
+			if (sessionsRevoked) {
+				await revokeTokens(connection, userId);
+				await revokeSessions(connection, userId);
+			}
+
+			return { result, sessionsRevoked };
+		});
+
 		if (result.affectedRows === 0) {
 			return res.status(404).json({ message: "Item not found" });
 		}
 
-		return res.status(200).json({ message: "User updated successfully" });
+		const loggedOut = sessionsRevoked && userId === req.user.UserID;
+
+		if (loggedOut) await resetRequestSession(req, res);
+
+		return res.status(200).json({
+			message: "User updated successfully",
+			loggedOut
+		});
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
 
+	}
+});
+
+app.post("/api/admin/users/tokens/:id", rateLimitRoute(adminDataManipulationRateLimiter), authenticateAdmin, idValidator, formFieldsValidator(adminTokenSchema), async (req, res) => {
+	const userId = req.validatedId;
+	const { Action, TokenType } = req.validatedForm;
+	const revokeSession = Action === "revoke" && ["session", "all"].includes(TokenType);
+
+	try {
+		const result = await withUserTransaction(userId, async (connection, user) => {
+			if (Action === "reissue") {
+				if (user.Activated !== 0 ||
+					(TokenType === "activation" && !user.Password) ||
+					(TokenType === "admin_added_user" && user.Password)) {
+					throw tokenError("This account cannot receive that type of registration link");
+				}
+
+				const rawToken = await createToken(
+					connection,
+					userId,
+					TOKEN_TYPES[TokenType]
+				);
+
+				return { user, rawToken };
+			}
+
+			if (TokenType !== "session") {
+				await revokeTokens(
+					connection,
+					userId,
+					TokenType === "all" ? null : TOKEN_TYPES[TokenType]
+				);
+			}
+
+			if (revokeSession) {
+				await revokeSessions(connection, userId);
+			}
+
+			return null;
+		});
+
+		if (Action === "reissue") {
+			const link = TokenType === "activation"
+				? `${corsUrl}/activate?activationToken=${result.rawToken}`
+				: `${corsUrl}/invited-user?inviteToken=${result.rawToken}`;
+
+			await sendEmail(
+				companyEmail,
+				result.user.Email,
+				"Your KoneAvustajat registration link",
+				`Complete your registration: ${link}\nThis link expires in one hour.`,
+				`<p><a href="${link}">Complete your registration</a></p><p>This link expires in one hour.</p>`,
+				userId
+			);
+		}
+
+		const loggedOut = revokeSession && userId === req.user.UserID;
+
+		if (loggedOut) await resetRequestSession(req, res);
+
+		return res.status(200).json({
+			message: Action === "reissue" ? "Replacement link sent" : "Selected tokens revoked",
+			loggedOut
+		});
+	} catch (error) {
+		const [status, message] = handleServerError(error);
+		return res.status(status).json({ message });
 	}
 });
 

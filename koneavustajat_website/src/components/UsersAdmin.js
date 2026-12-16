@@ -21,7 +21,7 @@ import { FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAn
 const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updateDynamicData, postDynamicData }) => {
 	const renderContent = useRenderContent();
 	const { displayError } = useError();
-	const { currentUser } = useAuth();
+	const { currentUser, handleUserChange } = useAuth();
 	const navigate = useNavigate();
 
 	const [users, setUsers] = useState([]);
@@ -37,6 +37,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 	const [orderBy, setOrderBy] = useState([]);
 	const [isLoading, setIsLoading] = useState(false);
 	const [EmailValid, setEmailValid] = useState(false);
+	const [isManagingTokens, setIsManagingTokens] = useState(false);
 
 	const EmailRegex = /^[-A-Za-z0-9!#$%&'*+/=?^_`{|}~]+(?:\.[-A-Za-z0-9!#$%&'*+/=?^_`{|}~]+)*@(?:[A-Za-z0-9](?:[-A-Za-z0-9]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[-A-Za-z0-9]*[A-Za-z0-9])?$/;
 	
@@ -131,6 +132,12 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 				displayError("No valid operation for submission");
 			}
 			if (success) {
+				if (success.loggedOut) {
+					closeForm();
+					handleUserChange(null);
+					navigate("/signin");
+					return;
+				}
 				await fetchData();
 				displayError(successMessage, "success");
 				closeForm();
@@ -265,6 +272,63 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		}
 	};
 
+	const handleInputChange = (event) => {
+		
+		setFormFields((prevFields) => ({
+			...prevFields,
+			[event.target.name]: event.target.value,
+		}));
+
+		if (event.target.name === "Email") {
+			setEmailValid(EmailRegex.test(event.target.value));
+		}
+		
+		if (event.target.id === "UserID") {
+			let userId = parseInt(event.target.value, 10);
+
+			if (userId < users[0].UserID) {
+				userId = users[users.length - 1].UserID;
+			}
+			if (userId > users[users.length - 1].UserID) {
+				userId = users[0].UserID;
+			}
+
+			let selectedUser = users.find((order) => order.UserID === userId);
+			if (selectedUser === undefined || typeof selectedUser !== "object" || typeof selectedUser === "undefined") {
+				selectedUser = {
+					ID: userId,
+					Name: "Not a user",
+					Error: "Invalid order: User with the UserID does not exist"
+				};
+			}
+			setCurrentOperation("view");
+		}
+	};
+
+	const handleTokenAction = async (action) => {
+		if (isManagingTokens) return;
+		setIsManagingTokens(true);
+
+		try {
+			const result = await postDynamicData({
+				Action: action,
+				TokenType: formFields.TokenType || "activation"
+			}, `admin/users/tokens/${selectedUser.UserID}`, null);
+
+			displayError(result.message, "success");
+			closeForm();
+
+			if (result.loggedOut) {
+				handleUserChange(null);
+				navigate("/signin");
+			}
+		} catch (error) {
+			displayError(error.message || error);
+		} finally {
+			setIsManagingTokens(false);
+		}
+	};
+
 	const renderPagination = () => {
 		return (
 			<>
@@ -348,6 +412,9 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 					</Button>
 					<Button className="user-select-button" onClick={() => handleSelectUser(user, "modify")}>
 						{renderContent("usersadmin.button.modify_user", "Modify user")}
+					</Button>
+					<Button className="user-select-button" onClick={() => handleSelectUser(user, "tokens")}>
+						{renderContent("usersadmin.token.title", "Manage tokens")}
 					</Button>
 				</>
 			);
@@ -450,37 +517,78 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		}
 	};
 
-	const handleInputChange = (event) => {
-		
-		setFormFields((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.value,
-		}));
+	const renderTokenManagement = () => {
+		if (!selectedUser || currentOperation !== "tokens") return null;
 
-		if (event.target.name === "Email") {
-			setEmailValid(EmailRegex.test(event.target.value));
-		}
-		
-		if (event.target.id === "UserID") {
-			let userId = parseInt(event.target.value, 10);
+		const tokenType = formFields.TokenType || "activation";
 
-			if (userId < users[0].UserID) {
-				userId = users[users.length - 1].UserID;
-			}
-			if (userId > users[users.length - 1].UserID) {
-				userId = users[0].UserID;
-			}
+		const tokenOptions = [
+			["activation", renderContent("usersadmin.token.activation", "Activation links")],
+			["password_reset", renderContent("usersadmin.token.password_reset", "Password reset links")],
+			["admin_added_user", renderContent("usersadmin.token.invitation", "Invitation links")],
+			["session", renderContent("usersadmin.token.session", "All login sessions")],
+			["all", renderContent("usersadmin.token.all", "All tokens and login sessions")]
+		];
 
-			let selectedUser = users.find((order) => order.UserID === userId);
-			if (selectedUser === undefined || typeof selectedUser !== "object" || typeof selectedUser === "undefined") {
-				selectedUser = {
-					ID: userId,
-					Name: "Not a user",
-					Error: "Invalid order: User with the UserID does not exist"
-				};
-			}
-			setCurrentOperation("view");
-		}
+		return (
+			<div className="partform d-flex justify-content-center align-items-center">
+				<Form className="adminForm border rounded shadow p-4 bg-opaque" onSubmit={(event) => {
+					event.preventDefault();
+					handleTokenAction("revoke");
+				}}>
+					<div className="d-flex justify-content-end mb-3">
+						<CloseButton onClick={closeForm} disabled={isManagingTokens} />
+					</div>
+
+					<h4>{renderContent("usersadmin.token.title", "Manage tokens")}</h4>
+					<p>{selectedUser.Email}</p>
+
+					<Form.Select
+						className="mb-3"
+						name="TokenType"
+						value={tokenType}
+						onChange={handleInputChange}
+						disabled={isManagingTokens}
+						aria-label={renderContent("usersadmin.token.type", "Token type")}
+					>
+						{tokenOptions.map(([value, label]) => (
+							<option key={value} value={value}>{label}</option>
+						))}
+					</Form.Select>
+
+					<p>
+						{renderContent(
+							"usersadmin.token.explanation",
+							"Revoked links stop working. Revoking sessions signs the user out on their next authenticated request."
+						)}
+					</p>
+
+					<Button type="submit" variant="danger" disabled={isManagingTokens}>
+						{renderContent("usersadmin.token.revoke", "Revoke selected tokens")}
+					</Button>
+
+					{selectedUser.Activated === 0 && ["activation", "admin_added_user"].includes(tokenType) && (
+						<>
+							<p className="mt-3">
+								{renderContent(
+									"usersadmin.token.reissue_explanation",
+									"A replacement link invalidates earlier links of this type and allows the user to complete registration or activate their account."
+								)}
+							</p>
+
+							<Button
+								type="button"
+								className="mt-2"
+								disabled={isManagingTokens}
+								onClick={() => handleTokenAction("reissue")}
+							>
+								{renderContent("usersadmin.token.reissue", "Send replacement link")}
+							</Button>
+						</>
+					)}
+				</Form>
+			</div>
+		);
 	};
 
 	const searchButton = () => {
@@ -730,6 +838,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 			{searchButton()}
 			{renderSearch()}
 			{renderAddUserForm()}
+			{renderTokenManagement()}
 			{renderConfirmation()}
 			{renderUserModification()}
 			{renderPagination()}
