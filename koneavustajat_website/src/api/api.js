@@ -637,7 +637,7 @@ export const handleSignup = async (event, formFields) => {
 
 		//alert("Signed up successfully");
 
-		return true;
+		return data;
 	} catch (error) {
 		handleError(error.message || error);
 	}
@@ -670,51 +670,30 @@ export const handleSignout = async (handleUserChange) => {
 
 
 // Signin status check
-export const checkIfSignedIn = async () => {
+export const checkIfSignedIn = async (signal) => {
+	const timeoutSignal = AbortSignal.timeout(10000);
+	const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-	// api call to get the user's profile information
-	try {
-		const response = await fetch(`${apiUrl}/api/profile`, {
-			method: "GET",
-			credentials: "include", // Important, because we're using cookies
-		});
+	const response = await fetch(`${apiUrl}/api/profile`, {
+		method: "GET",
+		credentials: "include",
+		cache: "no-store",
+		signal: requestSignal
+	});
 
+	if (response.status === 401) return null;
+	await checkRes(response);
 
-		const data = await response.json();
-		
-		if (!response.ok) return data;
+	const data = await response.json();
+	if (!data?.userData?.UserID) throw new Error("Invalid session response");
 
-		await checkRes(response);
-
-		return data;
-	} catch (error) {
-		handleError(error.message || error);
-	}
+	return data;
 };
 
-
-// Profile refresh
-export const refreshProfile = async () => {
-
-	// api call to get the user's profile information
-	try {
-		const response = await fetch(`${apiUrl}/api/profile/refresh`, {
-			method: "GET",
-			credentials: "include", // Important, because we're using cookies
-		});
-
-		const data = await response.json();
-		
-		if (!response.ok) return data;
-
-		await checkRes(response);
-		
-		return data.userData;
-	} catch (error) {
-		handleError(error.message || error);
-	}
+export const refreshProfile = async (signal) => {
+	const data = await checkIfSignedIn(signal);
+	return data?.userData || null;
 };
-
 
 // User credential change
 export const handleCredentialChange = async (event, formFields) => {

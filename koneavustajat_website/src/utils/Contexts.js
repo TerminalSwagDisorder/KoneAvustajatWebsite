@@ -1,6 +1,6 @@
 import React, { useEffect, useState, createContext, useContext, useRef, useCallback } from "react";
 import { useLocation } from "react-router-dom";
-import { checkIfSignedIn, refreshProfile, handleSignout } from '../api/api';
+import { refreshProfile } from '../api/api';
 
 // Create contexts
 const ThemeContext = createContext();
@@ -22,83 +22,67 @@ export const useError = () => useContext(ErrorContext);
 export const AuthProvider = ({ children }) => {
 	const [currentUser, setCurrentUser] = useState(null);
 	const [isLoading, setIsLoading] = useState(true);
-    const { displayError } = useError();
-  	const errorDisplayedRef = useRef(false); // To avoid repeated error messages
-	const currentUserRef = useRef(currentUser);
-	const timeoutRef = useRef(null);
+	const { displayError } = useError();
+	const currentUserRef = useRef(null);
+	const requestVersionRef = useRef(0);
 
-
-	// Check if the user is signed in on page load
-	const fetchUserStatus = async () => {
-		try {
-			// Initialize currentUser with user data
-			const userData = await checkIfSignedIn();
-			if (userData && userData.userData) {
-				// Refresh profile
-				const refreshedUserData = await refreshProfile();
-				setCurrentUser(refreshedUserData);
-			} else {
-				setCurrentUser(null);
-			}
-		} catch (error) {
-			console.error("Error fetching user status:", error);
-			setCurrentUser(null);
-		} finally {
-			setIsLoading(false); 
-		}
-	};
-
-	useEffect(() => {
-		currentUserRef.current = currentUser;
-	}, [currentUser]);
-
-	useEffect(() => {
-		fetchUserStatus();
+	const handleUserChange = useCallback((user) => {
+		requestVersionRef.current += 1;
+		currentUserRef.current = user;
+		setCurrentUser(user);
+		setIsLoading(false);
 	}, []);
 
-	useEffect(() => {
-		const checkLoginStatus = async () => {
-			try {
-				const currentLogin = await checkIfSignedIn();
-				let delay = 20000;
+	const refreshProfileData = useCallback(async (signal) => {
+		const requestVersion = ++requestVersionRef.current;
+		const user = await refreshProfile(signal);
 
-				if (currentUserRef.current) {
-					delay = 10000;
-					if (currentLogin.message !== "Authenticated") {
-						if (!errorDisplayedRef.current) {
-							//await refreshProfileData();
-							await handleSignout();
-							setCurrentUser(null);
-							displayError("You have been logged out!");
-							errorDisplayedRef.current = true;
-						}
-					} else {
-						errorDisplayedRef.current = false;
-						delay = 20000;
-					}
-				}
-				timeoutRef.current = setTimeout(checkLoginStatus, delay);
+		// Ignore results superseded by another refresh or local user change.
+		if (signal?.aborted || requestVersion !== requestVersionRef.current) return;
+
+		// Clear page-specific data if another tab switched accounts.
+		if (currentUserRef.current && user && currentUserRef.current.UserID !== user.UserID) {
+			window.location.reload();
+			return;
+		}
+
+		const sessionEnded = Boolean(currentUserRef.current) && !user;
+		handleUserChange(user);
+
+		if (sessionEnded) {
+			displayError("Your session has ended. Please sign in again.", "info");
+		}
+	}, [handleUserChange, displayError]);
+
+	useEffect(() => {
+		const controller = new AbortController();
+		let timeout;
+
+		const checkLoginStatus = async () => {
+			let delay = 20000;
+
+			try {
+				if (!document.hidden) await refreshProfileData(controller.signal);
 			} catch (error) {
+				if (controller.signal.aborted) return;
+
 				console.error("Error checking login status:", error.message || error);
-				timeoutRef.current = setTimeout(checkLoginStatus, 10000);
+				delay = 10000;
+			}
+
+			if (!controller.signal.aborted) {
+				timeout = setTimeout(checkLoginStatus, delay);
 			}
 		};
 
-		timeoutRef.current = setTimeout(checkLoginStatus, 3000);
+		void checkLoginStatus();
 
 		return () => {
-			clearTimeout(timeoutRef.current);
+			controller.abort();
+			requestVersionRef.current += 1;
+			clearTimeout(timeout);
 		};
-	}, [displayError]);
-
-	const handleUserChange = (event) => {
-		setCurrentUser(event);
-	};
-	
-	const refreshProfileData = async () => {
-		const refreshedUserData = await refreshProfile();
-		setCurrentUser(refreshedUserData);
-	};
+	}, [refreshProfileData]);
 
 	return (
 		<AuthContext.Provider value={{ currentUser, handleUserChange, refreshProfileData, isLoading }}>

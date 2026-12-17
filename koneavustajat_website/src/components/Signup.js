@@ -45,7 +45,7 @@ export const Signup = ({ handleSignup }) => {
 		  
   // Function for when the user submits the sign up form
 	const handleSubmit = async (event) => {
-		const newName = event.target.name.value;
+		const newName = event.target.Name.value;
 		const newEmail = event.target.Email.value;
 		const newPassword = event.target.Password.value;
 		if (!newName && !newEmail && !newPassword) {
@@ -63,7 +63,7 @@ export const Signup = ({ handleSignup }) => {
 				setFormFields({});
 				setEmailValid(false);
 				setPasswordValid(false);
-				displayError("Successfully signed up!", "success");
+				displayError(success.message, "info");
 			}
 
 

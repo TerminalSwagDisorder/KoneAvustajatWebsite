@@ -25,7 +25,6 @@ const InvitedUser = ({ activateAccount }) => {
 	
 	const handleActivation = useCallback(async (event) => {
 		if (!inviteToken || submissionAttemptedRef.current) return;
-		submissionAttemptedRef.current = true;
 		setIsLoading(true);
 		
 		try {
@@ -43,6 +42,7 @@ const InvitedUser = ({ activateAccount }) => {
 		} catch (error) {
 			displayError(error);
 		} finally {
+			submissionAttemptedRef.current = true;
 			setIsLoading(false);
 		}
 	}, [inviteToken, activateAccount, displayError, formFields]);

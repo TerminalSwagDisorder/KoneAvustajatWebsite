@@ -3901,6 +3901,15 @@ const checkItemLength = (item) => {
 	return true;
 };
 
+const redactAccountLinks = (value) => {
+	if (typeof value !== "string") return value;
+
+	return value.replace(
+		/((?:activationToken|inviteToken|passwordResetToken)=)[a-f0-9]{64}/gi,
+		"$1[redacted]"
+	);
+};
+
 const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
 	try {
 		if (html) {
@@ -3916,7 +3925,7 @@ const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
 		};
 
 		const emailQuery = "INSERT INTO email_transactions (EmailTypeID, ToUserID, ToEmail, FromEmail, Subject, Text, Content) VALUES (?, ?, ?, ?, ?, ?, ?)";
-		const emailParams = [1, toUser, to, from, subject, text, html];
+		const emailParams = [1, toUser, to, from, subject, redactAccountLinks(text), redactAccountLinks(html)];
 		const [email] = await promisePool.query(emailQuery, emailParams);
 		if (!email.insertId) {
 			console.error("Could not insert email into database!");
@@ -3926,7 +3935,7 @@ const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
 		console.log(`Email sent: ${info.messageId}`);
 		return info;
 	} catch (error) {
-		throw new Error(`Error sending email: ${error.message ? error.message : error}`);
+		throw new Error(`Error sending email: ${error.message ? error.message : error}`, { cause: "EMAIL_NOT_SENT" });
 	}
 };
 
@@ -4020,7 +4029,6 @@ const consumeToken = async (rawToken, tokenTypeId, action) => {
 		throw tokenError();
 	}
 
-	// Identify the owner here; validate the token with the guarded UPDATE below.
 	const [[token]] = await promisePool.query(
 		"SELECT TokenID, UserID FROM tokens WHERE Token = ? AND TokenTypeID = ? LIMIT 1",
 		[hashToken(rawToken), tokenTypeId]
@@ -4043,6 +4051,75 @@ const consumeToken = async (rawToken, tokenTypeId, action) => {
 		return action(connection, user);
 	});
 };
+
+const resetActivationAttempt = async (connection, userId, resend = false) => {
+	const [[tokens]] = await connection.query(
+		`SELECT
+			MAX(CreatedAt) > NOW() - INTERVAL 1 MINUTE AS RecentlyIssued,
+			MAX(UsedAt IS NULL AND RevokedAt IS NULL AND ExpiresAt > NOW()) AS HasValidToken
+		FROM tokens WHERE UserID = ? AND TokenTypeID = ?`,
+		[userId, TOKEN_TYPES.activation]
+	);
+
+	if (tokens.RecentlyIssued || (!resend && tokens.HasValidToken)) return null;
+
+	return createToken(connection, userId, TOKEN_TYPES.activation);
+};
+
+const sendActivationEmail = async (user, rawToken) => {
+	const { UserID, Name, Email } = user;
+	const activationLink = `${corsUrl}/activate?activationToken=${rawToken}`;
+
+	try {
+		await sendEmail(
+			companyEmail,
+			Email,
+			"Account registration for KoneAvustajat",
+			`Activate your account: ${activationLink}\nThis link expires in one hour.`,
+			`
+			<html>
+				<body style="font-family: Arial, sans-serif; background-color: #f2f2f2; margin: 0; padding: 20px;">
+					<div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; padding: 30px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1);">
+						<h2 style="color: #333;">Welcome, <strong>${Name}</strong>!</h2>
+						<p style="color: #555; font-size: 16px;">
+							Thank you for signing up using the email <strong>${Email}</strong>.
+						</p>
+						<p style="color: #555; font-size: 16px;">
+							Please click the button below to verify your account and get started.
+						</p>
+						<div style="text-align: center; margin: 30px 0;">
+							<a href="${activationLink}" style="background-color: #007BFF; color: #ffffff; padding: 12px 20px; text-decoration: none; border-radius: 5px; font-size: 16px;">
+								Activate Your Account
+							</a>
+						</div>
+						<p style="color: #999; font-size: 14px;">
+							If you did not create an account, please ignore this email.
+						</p>
+						<p style="color: #999; font-size: 14px; margin-top: 30px;">
+							Best regards,<br>KoneAvustajat
+						</p>
+					</div>
+				</body>
+			</html>
+			`,
+			UserID
+		);
+		return true;
+	} catch (error) {
+		console.error("Activation email could not be sent");
+
+		// Only expire this failed link, leaving any newer replacement untouched.
+		await promisePool.query(
+			`UPDATE tokens SET ExpiresAt = NOW()
+			WHERE UserID = ? AND TokenTypeID = ? AND Token = ?
+			AND UsedAt IS NULL AND RevokedAt IS NULL AND ExpiresAt > NOW()`,
+			[UserID, TOKEN_TYPES.activation, hashToken(rawToken)]
+		);
+		return false;
+	}
+};
+
+// withUserTransaction() helpers end
 
 const rateLimitRoute = (limiter = generalRateLimiter) => {
 	return async (req, res, next) => {
@@ -4824,13 +4901,9 @@ app.get("/api/users", authenticateAdmin, routePagination, async (req, res) => {
 	const sql = "SELECT * FROM users LIMIT ? OFFSET ?";
 	try {
 		const [users] = await promisePool.query(sql, [items, offset]);
-		
-		const processedUsers = users.map((user) => {
-			const isAdmin = user.RoleID === 4;
 
-			// Exclude sensitive information like hashed password
-			const { Password, ...userData } = user;
-			return { ...userData, isAdmin };
+		const processedUsers = users.map((user) => {
+			return getPublicUser(user);
 		});
 		return res.status(200).json(processedUsers);
 	} catch (error) {
@@ -4852,11 +4925,7 @@ app.get("/api/users/id/:id", authenticateAdmin, idValidator, async (req, res) =>
 		}
 
 		const processedUsers = users.map((user) => {
-			const isAdmin = user.RoleID === 4;
-
-			// Exclude sensitive information like hashed password
-			const { Password, ...userData } = user;
-			return { ...userData, isAdmin };
+			return getPublicUser(user);
 		});
 
 		return res.status(200).json(processedUsers);
@@ -4871,78 +4940,69 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 	console.log("API user signup accessed");
 
 	const { Name, Email, Password } = req.validatedForm;
+	const message = "If this address needs activation, check your email for instructions. Please allow one minute between requests.";
+	res.set("Cache-Control", "no-store");
 
 	try {
-		// Check if email exists
-		const emailCheckSql = "SELECT Email FROM users WHERE Email = ?";
-		const [user] = await promisePool.query(emailCheckSql, [Email]);
-		if (user.length > 0) {
-			return res.status(409).json({ message: "One or more fields already in use" });
-		}
+		let [[user]] = await promisePool.query("SELECT * FROM users WHERE Email = ?", [Email]);
+		let activationToken;
 
-		// Hash password & insert data into db
-		const hashedPassword = await bcrypt.hash(Password, 10);
-		const insertSql = "INSERT INTO users (Name, Email, Password, RoleID) VALUES (?, ?, ?, ?)";
-		const [result] = await promisePool.query(insertSql, [Name, Email, hashedPassword, 2]); // 2 = Customer
-		const insertCustomer = "INSERT INTO customers (UserID) VALUES (?)";
-		const [customer] = await promisePool.query(insertCustomer, result.insertId);
-
-		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
-			if (currentUser.Email !== Email) {
-				throw tokenError("Account details changed; please try again");
+		if (user) {
+			if (!await bcrypt.compare(Password, user?.Password)) {
+				return res.status(401).json({ message: message });
 			}
+			activationToken = await withUserTransaction(user.UserID, async (connection, currentUser) => {
+				if (currentUser.Email !== user.Email) {
+					throw tokenError("Account details changed. Please try again.");
+				}
 
-			return createToken(connection, currentUser.UserID, TOKEN_TYPES.activation);
-		});
-		
-		const activationLink = `${corsUrl}/activate?activationToken=${randomToken}`;
-		
-		const emailSuccess = await sendEmail(
-			companyEmail,
-			Email,
-			"Account registration for KoneAvustajat",
-			"Account registration for KoneAvustajat!",
-			`
-			<html>
-			  <body style="font-family: Arial, sans-serif; background-color: #f2f2f2; margin: 0; padding: 20px;">
-				<div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; padding: 30px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1);">
-				  <h2 style="color: #333;">Welcome, <strong>${Name}</strong>!</h2>
-				  <p style="color: #555; font-size: 16px;">
-					Thank you for signing up using the email <strong>${Email}</strong>.
-				  </p>
-				  <p style="color: #555; font-size: 16px;">
-					Please click the button below to verify your account and get started.
-				  </p>
-				  <div style="text-align: center; margin: 30px 0;">
-					<a href="${activationLink}" style="background-color: #007BFF; color: #ffffff; padding: 12px 20px; text-decoration: none; border-radius: 5px; font-size: 16px;">
-					  Activate Your Account
-					</a>
-				  </div>
-				  <p style="color: #999; font-size: 14px;">
-					If you did not create an account, please ignore this email.
-				  </p>
-				  <p style="color: #999; font-size: 14px; margin-top: 30px;">
-					Best regards,<br>KoneAvustajat
-				  </p>
-				</div>
-			  </body>
-			</html>
-			`,
-			result.insertId
-		);
-		//await sendEmail(from, to, subject, text, html);
-		//http://localhost:3000/activate?activationToken=dc923820862064e0fa73a4dd123365f4112ae1fffe8773a376d340ba813e6694
-		// Only for testing
-		if (emailSuccess) {
-			console.log("Successfully sent email!");
+				user = currentUser;
+
+				if (user.Activated !== 0 || !user.Password) return null;
+
+				return resetActivationAttempt(connection, user.UserID, true);
+			});
 		} else {
-			console.log("Something went wrong when sending email!");
+			const hashedPassword = await bcrypt.hash(Password, 10);
+			const connection = await promisePool.getConnection();
+
+			try {
+				await connection.beginTransaction();
+
+				const [result] = await connection.query(
+					"INSERT INTO users (Name, Email, Password, RoleID) VALUES (?, ?, ?, ?)",
+					[Name, Email, hashedPassword, 2]
+				);
+
+				user = { UserID: result.insertId, Name, Email };
+
+				await connection.query("INSERT INTO customers (UserID) VALUES (?)", [user.UserID]);
+				activationToken = await createToken(connection, user.UserID, TOKEN_TYPES.activation);
+
+				await connection.commit();
+			} catch (error) {
+				await connection.rollback();
+				throw error;
+			} finally {
+				connection.release();
+			}
 		}
-		
-		return res.status(200).json({ message: "User registered successfully", id: result.insertId });
+
+		if (activationToken && !await sendActivationEmail(user, activationToken)) {
+			return res.status(502).json({
+				message: "The activation email could not be sent. Please wait one minute and try signing up again."
+			});
+		}
+
+		return res.status(200).json({ message });
 	} catch (error) {
-		const [status, message] = handleServerError(error);
-		return res.status(status).json({ message: message });
+		// Another registration may have inserted this email after the initial check.
+		if (error.code === "ER_DUP_ENTRY") {
+			return res.status(200).json({ message });
+		}
+
+		const [status, errorMessage] = handleServerError(error);
+		return res.status(status).json({ message: errorMessage });
 	}
 });
 
@@ -5000,41 +5060,11 @@ app.patch("/api/users/invite", rateLimitRoute(criticalRateLimiter), unloggedOnly
 			return { user, randomToken };
 		});
 		
-		const activationLink = `${corsUrl}/activate?activationToken=${randomToken}`;
-		
-		const emailSuccess = await sendEmail(
-			companyEmail,
-			user.Email,
-			"Account registration for KoneAvustajat",
-			"Account registration for KoneAvustajat!",
-			`
-			<html>
-			  <body style="font-family: Arial, sans-serif; background-color: #f2f2f2; margin: 0; padding: 20px;">
-				<div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; padding: 30px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1);">
-				  <h2 style="color: #333;">Welcome, <strong>${user.Name}</strong>!</h2>
-				  <p style="color: #555; font-size: 16px;">
-					Thank you for signing up using the email <strong>${user.Email}</strong>.
-				  </p>
-				  <p style="color: #555; font-size: 16px;">
-					Please click the button below to verify your account and get started.
-				  </p>
-				  <div style="text-align: center; margin: 30px 0;">
-					<a href="${activationLink}" style="background-color: #007BFF; color: #ffffff; padding: 12px 20px; text-decoration: none; border-radius: 5px; font-size: 16px;">
-					  Activate Your Account
-					</a>
-				  </div>
-				  <p style="color: #999; font-size: 14px;">
-					If you did not create an account, please ignore this email.
-				  </p>
-				  <p style="color: #999; font-size: 14px; margin-top: 30px;">
-					Best regards,<br>KoneAvustajat
-				  </p>
-				</div>
-			  </body>
-			</html>
-			`,
-			user.UserID
-		);
+		if (randomToken && !await sendActivationEmail(user, randomToken)) {
+			return res.status(502).json({
+				message: "The activation email could not be sent. Please wait one minute and try signing up again."
+			});
+		}
 		
 		return res.status(200).json({ message: "User finalized registration successfully", id: user.UserID });
 	} catch (error) {
@@ -5061,14 +5091,22 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 				throw tokenError("Account details changed; please try again");
 			}
 
+			if (!currentUser.Password) return null;
+
 			return createToken(connection, currentUser.UserID, TOKEN_TYPES.password_reset);
 		});
+
+		if (!randomToken) {
+			return res.status(200).json({
+				message: "If an account with that email exists, a reset link has been sent"
+			});
+		}
 		
 		const passwordResetLink = `${corsUrl}/reset-password?passwordResetToken=${randomToken}`;
 		
 		const emailSuccess = await sendEmail(
 			companyEmail,
-			Email,
+			user.Email,
 			"Reset password",
 			"Reset your password.",
 			`
@@ -5098,17 +5136,12 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 			`,
 			user.UserID
 		);
-		//await sendEmail(from, to, subject, text, html);
-		//http://localhost:3000/activate?activationToken=dc923820862064e0fa73a4dd123365f4112ae1fffe8773a376d340ba813e6694
-		// Only for testing
-		if (emailSuccess) {
-			console.log("Successfully sent email!");
-		} else {
-			console.log("Something went wrong when sending email!");
-		}
 		
 		return res.status(200).json({ message: "If an account with that email exists, a reset link has been sent" });
 	} catch (error) {
+		if (error.cause === "EMAIL_NOT_SENT") {
+			return res.status(200).json({ message: "Tried to send a reset link, but email delivery failed. Please wait a moment and try again." });
+		}
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
 	}
@@ -5140,8 +5173,8 @@ app.post("/api/users/resetpassword", rateLimitRoute(criticalRateLimiter), unlogg
 		});
 
 		const signinLink = `${corsUrl}/signin`;
-
-		await sendEmail(
+		
+		const emailSuccess = await sendEmail(
 			companyEmail,
 			user.Email,
 			"Password successfully reset!",
@@ -5176,6 +5209,9 @@ app.post("/api/users/resetpassword", rateLimitRoute(criticalRateLimiter), unlogg
 
 		return res.status(200).json({ message: "Password changed successfully" });
 	} catch (error) {
+		if (error.cause === "EMAIL_NOT_SENT") {
+			return res.status(200).json({ message: "Password changed successfully, but email delivery failed." });
+		}
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
 	}
@@ -5185,55 +5221,54 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 	console.log("API users login accessed");
 
 	const { Email, Password } = req.validatedForm;
-	const sql = "SELECT * FROM users WHERE Email = ?";
+	res.set("Cache-Control", "no-store");
 
 	try {
-		const rateLimited = await checkRateLimit(req, res, loginFailsRateLimiter, "Too many failed login attempts");
-		if (!rateLimited) return;
-		
-		// [[user]] takes the first user in the array wile [user] returns the whole array and you need to specify user[0] each time otherwise
-		const [[user], fields] = await promisePool.query(sql, [Email]);
+		if (!await checkRateLimit(req, res, loginFailsRateLimiter, "Too many failed login attempts")) return;
 
-		if (!user) {
-			const okRes = await rateLimitAction(req, res, loginFailsRateLimiter, "Too many failed login attempts");
-			if (!okRes) return;
-			return res.status(404).json({ message: "Email or password is incorrect" });
-		}
-		
-		if (user.Activated !== 1) {
-			const okRes = await rateLimitAction(req, res, loginFailsRateLimiter, "Too many failed login attempts");
-			if (!okRes) return;
-			return res.status(401).json({ message: "Account is not activated" });
-		}
+		const [[user]] = await promisePool.query("SELECT * FROM users WHERE Email = ?", [Email]);
 
-		// If the email is not an exact match
-		if (user.Email !== Email) {
-			const okRes = await rateLimitAction(req, res, loginFailsRateLimiter, "Too many failed login attempts");
-			if (!okRes) return;
-			return res.status(404).json({ message: "Email or password is incorrect" });
-		}
-		//console.log(user);
-		//console.log(fields);
-		const match = await bcrypt.compare(Password, user.Password);
-
-		if (!match) {
-			const okRes = await rateLimitAction(req, res, loginFailsRateLimiter, "Too many failed login attempts");
-			if (!okRes) return;
+		if (!user?.Password || user.Email !== Email || !await bcrypt.compare(Password, user.Password)) {
+			if (!await rateLimitAction(req, res, loginFailsRateLimiter, "Too many failed login attempts")) return;
 			return res.status(401).json({ message: "Email or password is incorrect" });
 		}
 
+		let activationToken;
 		const sessionUser = await withUserTransaction(user.UserID, async (connection, currentUser) => {
-			if (currentUser.Activated !== 1 ||
-				currentUser.Password !== user.Password ||
-				currentUser.SessionVersion !== user.SessionVersion) {
-				throw tokenError("Account details changed; please sign in again");
+			if (currentUser.Password !== user.Password || currentUser.Email !== user.Email ||
+				currentUser.Activated !== user.Activated || currentUser.SessionVersion !== user.SessionVersion) {
+				throw tokenError("Account details changed. Please sign in again.");
 			}
 
-			await revokeTokens(connection, user.UserID, TOKEN_TYPES.activation);
-			await revokeTokens(connection, user.UserID, TOKEN_TYPES.admin_added_user);
+			if (currentUser.Activated === 0) {
+				activationToken = await resetActivationAttempt(connection, currentUser.UserID);
+			} else if (currentUser.Activated === 1) {
+				await revokeTokens(connection, currentUser.UserID, TOKEN_TYPES.activation);
+				await revokeTokens(connection, currentUser.UserID, TOKEN_TYPES.admin_added_user);
+			} else {
+				throw tokenError("Account unavailable");
+			}
 
 			return currentUser;
 		});
+
+		if (sessionUser.Activated === 0) {
+			let message = "Account is not activated. Check your email or retry signup after one minute to request another link.";
+
+			if (activationToken) {
+				if (!await sendActivationEmail(sessionUser, activationToken)) {
+					return res.status(502).json({
+						message: "The activation email could not be sent. Please wait one minute and try again."
+					});
+				}
+
+				message = "A new activation link has been sent. Activate your account before signing in.";
+			}
+
+			return res.status(403).json({ message });
+		}
+
+		await clearRateLimit(req, loginFailsRateLimiter);
 
 		await new Promise((resolve, reject) => {
 			req.session.regenerate((error) => error ? reject(error) : resolve());
@@ -5246,29 +5281,13 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 			req.session.save((error) => error ? reject(error) : resolve());
 		});
 
-		/*
-		// Provide an accessToken cookie
-		const accessToken = jwt.sign({ user, userType }, jwtSecret, {
-			expiresIn: "1h",
-		});
-		res.cookie("accessToken", accessToken, {
-			httpOnly: true,
-			sameSite: "lax",
-			maxAge: 3600000
-		});
-		*/
-		
-		await clearRateLimit(req, loginFailsRateLimiter);
-
-		res.set("Cache-Control", "no-store");
-
 		return res.status(200).json({
 			message: "Logged in successfully",
 			user: getPublicUser(sessionUser)
 		});
 	} catch (error) {
 		const [status, message] = handleServerError(error);
-		return res.status(status).json({ message: message });
+		return res.status(status).json({ message });
 	}
 });
 
@@ -7004,7 +7023,7 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 		
 		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
 			if (currentUser.Email !== Email) {
-				throw tokenError("Account details changed; please try again");
+				throw tokenError("Account details changed, please try again");
 			}
 
 			return createToken(connection, currentUser.UserID, TOKEN_TYPES.admin_added_user);
@@ -7048,6 +7067,9 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 		
 		return res.status(200).json({ message: "User registered successfully", id: result.insertId });
 	} catch (error) {
+		if (error.cause === "EMAIL_NOT_SENT") {
+			return res.status(200).json({ message: "User registered successfully, but email delivery failed. Please try again." });
+		}
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
 	}
@@ -7233,10 +7255,18 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		updateQuery += " WHERE UserID = ?";
 		queryParams.push(userId);
 
+		if (Number(jsonFormFields.Activated) === 1 && !user.Password) {
+			throw tokenError("The user must complete their invitation before activation");
+		}
+
 		const { result, sessionsRevoked } = await withUserTransaction(userId, async (connection, user) => {
-			const sessionsRevoked = jsonFormFields.Activated !== undefined ||
-				(jsonFormFields.Email !== undefined && jsonFormFields.Email !== user.Email) ||
-				(jsonFormFields.RoleID !== undefined && jsonFormFields.RoleID !== user.RoleID);
+			const sessionsRevoked =
+				(jsonFormFields.Activated !== undefined &&
+					Number(jsonFormFields.Activated) !== user.Activated) ||
+				(jsonFormFields.Email !== undefined &&
+					jsonFormFields.Email !== user.Email) ||
+				(jsonFormFields.RoleID !== undefined &&
+					jsonFormFields.RoleID !== user.RoleID);
 
 			const [result] = await connection.query(updateQuery, queryParams);
 
@@ -7329,6 +7359,9 @@ app.post("/api/admin/users/tokens/:id", rateLimitRoute(adminDataManipulationRate
 			loggedOut
 		});
 	} catch (error) {
+		if (error.cause === "EMAIL_NOT_SENT") {
+			return res.status(200).json({ message: `${Action === "reissue" ? "Replacement link sent" : "Selected tokens revoked"}, but email delivery failed. Please try again.` });
+		}
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message });
 	}
@@ -7527,7 +7560,13 @@ app.get("/api/admin/email-transactions", authenticateAdmin, routePagination, rou
 	try {
 		const [emailTransactions] = await promisePool.query(sql, sqlParams);
 
-		return res.status(200).json(emailTransactions);
+		const processedTransactions = emailTransactions.map((transaction) => ({
+			...transaction,
+			Text: redactAccountLinks(transaction.Text),
+			Content: redactAccountLinks(transaction.Content)
+		}));
+
+		return res.status(200).json(processedTransactions);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
