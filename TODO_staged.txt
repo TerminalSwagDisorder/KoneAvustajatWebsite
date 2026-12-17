@@ -11,21 +11,20 @@ Stage 2 - High priority (changes first, then additions):
 -Secure routes with sensitive data (eg. /api/orders), including order ownership checks x
 -Fix used parts additional details x
 -Add a normalized order_items table and migrate from orders.Items (before receipt/order changes below) x
--Show the labour cost separately in the receipt
--Add a way to revoke tokens, check af/gps flow
+-Show the labour cost separately in the receipt x
+-Add a way to revoke tokens, check af/gps flow x
 -Add addresses to orders (store billing/shipping address snapshots)
 -Create a receipt file even when failed payment
 
 
 Stage 3 - Remaining work (changes first, then additions):
 -Similar to in stage 1 "Clear product search...", check other search boxes, and implement same solution
--Clean up React warnings
--In cart, remove stuff like Table + ID (eg. Cpu 126) and tidy up the expanded view
 -Set up CMS texts -> finish EN/FI texts, fix route/identifier loading, finish renderContent coverage
 -Change users.Activated to statuses, check af/gps flow
--For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table)
+-For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table, maybe use "employee" table and convention for it (may be converted to "business"), look into how to do it) (alternatively, just leave businesses out. Discuss about this, which way to go)
 -Set up custom confirmation prompts (use in eg. computerwizard/wizard)
 -Add contact & about us pages
+-Disallow admins to change their status
 
 Stage 4 - Styling
 -Improve readability & ux (eg on order details, the item list formatting should be improved)
@@ -33,8 +32,15 @@ Stage 4 - Styling
 -Add decided styling
 -Mirror db styling & conventions used in AF/GPS (column types, coallitions, etc.)
 
+Stage 5 - Final touches
+-Clean up React warnings
+-Remove console logs (there may be some that may stay, case-by-case)
+-In cart, remove stuff like Table + ID (eg. Cpu 126) and tidy up the expanded view
+-Remove other technical text (see parts table dropdown)
+-Triple check and verify everything works as should
+-See if chatgpt can live-test it (if on plus sub)
 
-Optional - Later, after stages 1-4:
+Optional - Later, after stages 1-5:
 -deep dive check into React Suspense -> can it be used here?
 -Separate server functions from server routes (optional, later)
 -Redis caching (optional, later)
