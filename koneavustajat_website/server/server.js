@@ -1117,7 +1117,9 @@ const addressSchema = Joi.object({
 			"any.required": "Current password is required"
 		})
 });
+
 const orderSchema = Joi.object({
+	AddressMode: Joi.string().valid("default", "billing", "shipping").default("default"),
 	TotalPrice: Joi.number().min(0).optional(),
 	OrderOnly: Joi.boolean().default(false),
 	Items: Joi.array()
@@ -3416,6 +3418,111 @@ const chooseRandomBuild = async (randomBuilds, scoring) => {
 	return randomBuilds[chosenBuild.index];
 };
 
+const orderAddressTypeId = 3;
+
+const invalidOrderAddress = (message) => {
+	return Object.assign(new Error(message), { statusCode: 400 });
+};
+
+const validateOrderAddress = (address, label) => {
+	const requiredFields = ["Street", "City", "PostalCode", "Country"];
+
+	if (!address || requiredFields.some((field) => !String(address[field] || "").trim())) {
+		throw invalidOrderAddress(`The ${label} address needs a street, city, postal code and country. Update it in your profile.`);
+	}
+};
+
+const getCheckoutAddresses = async (customerId, addressMode = "default", queryable = promisePool) => {
+	if (!["default", "billing", "shipping"].includes(addressMode)) {
+		throw invalidOrderAddress("Invalid address selection");
+	}
+
+	const [addresses] = await queryable.query(
+		`SELECT * FROM addresses
+		WHERE CustomerID = ? AND AddressTypeID IN (1, 2)
+		ORDER BY AddressID`,
+		[customerId]
+	);
+
+	for (const typeId of [1, 2]) {
+		if (addresses.filter((address) => address.AddressTypeID === typeId).length > 1) {
+			throw invalidOrderAddress("Multiple saved addresses of the same type were found. Please contact support.");
+		}
+	}
+
+	const billing = addresses.find((address) => address.AddressTypeID === 1);
+	const shipping = addresses.find((address) => address.AddressTypeID === 2);
+
+	const BillingAddress = addressMode === "shipping" ? shipping : addressMode === "billing" ? billing : billing || shipping;
+	const ShippingAddress = addressMode === "billing" ? billing : addressMode === "shipping" ? shipping : shipping || billing;
+
+	validateOrderAddress(BillingAddress, "billing");
+	validateOrderAddress(ShippingAddress, "shipping");
+
+	return { BillingAddress, ShippingAddress };
+};
+
+const insertOrderAddresses = async (connection, customerId, addresses) => {
+	const addressIds = {};
+
+	for (const [field, address] of [
+		["BillingAddressID", addresses.BillingAddress],
+		["ShippingAddressID", addresses.ShippingAddress]
+	]) {
+		const [result] = await connection.query(
+			`INSERT INTO addresses
+				(CustomerID, AddressTypeID, Street, City, State, PostalCode, Country)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			[
+				customerId, orderAddressTypeId, address.Street, address.City,
+				address.State || null, address.PostalCode, address.Country
+			]
+		);
+
+		addressIds[field] = result.insertId;
+	}
+
+	return addressIds;
+};
+
+// Call only after authorizing access to the orders.
+const attachOrderAddresses = async (orders, queryable = promisePool) => {
+	const addressIds = [...new Set(orders.flatMap((order) => [
+		order.BillingAddressID, order.ShippingAddressID
+	]).filter((id) => id != null))];
+
+	let addresses = [];
+	if (addressIds.length > 0) {
+		[addresses] = await queryable.query(
+			"SELECT * FROM addresses WHERE AddressID IN (?) AND AddressTypeID = ?",
+			[addressIds, orderAddressTypeId]
+		);
+	}
+
+	const addressesById = new Map(addresses.map((address) => [address.AddressID, address]));
+	const getAddress = (order, addressId) => {
+		if (addressId == null) return null;
+
+		const address = addressesById.get(addressId);
+		if (!address || address.CustomerID !== order.CustomerID) {
+			throw invalidOrderAddress("An order address is missing or does not belong to this customer");
+		}
+
+		const { Street, City, State, PostalCode, Country } = address;
+		return { Street, City, State, PostalCode, Country };
+	};
+
+	return orders.map((order) => ({
+		...order,
+		BillingAddress: getAddress(order, order.BillingAddressID),
+		ShippingAddress: getAddress(order, order.ShippingAddressID)
+	}));
+};
+
+const attachOrderDetails = async (orders, queryable = promisePool) => {
+	return attachOrderAddresses(await attachOrderItems(orders, queryable), queryable);
+};
+
 const generateReceiptId = (customerID) => {
 	if (!customerID) {
 		return null;
@@ -3445,7 +3552,16 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 
 	const printer = new PdfPrinter(fonts);
 
-	const address = `${customer.Street || ""}, ${customer.City || ""}, ${customer.State || ""}, ${customer.PostalCode || ""}`;
+	const formatAddress = (address) => address ? [
+		address.Street,
+		[address.PostalCode, address.City].filter(Boolean).join(" "),
+		address.State,
+		address.Country
+	].filter(Boolean).join(", ") : "Ei tallennettua osoitetta";
+
+	const billingAddress = formatAddress(result.BillingAddress);
+	const shippingAddress = formatAddress(result.ShippingAddress);
+
 	const receiptPath = path.join(__dirname, `../receipts/receipt_${result.ReceiptID}.pdf`);
 
 	const subtotalCents = items.reduce((total, item) => {
@@ -3532,7 +3648,8 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 			{
 				text: [
 					`Nimi: ${customer.Name || "Ei määritelty"}\n`,
-					`Osoite: ${address || "Ei määritelty"}\n`,
+					`Laskutusosoite: ${billingAddress}\n`,
+					`Toimitusosoite: ${shippingAddress}\n`,
 					`Sähköposti: ${customer.Email || "Ei määritelty"}\n\n`
 				],
 				style: "body"
@@ -3567,7 +3684,7 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 				margin: [0, 20, 0, 20]
 			},
 			{
-				text: [{ text: "\nTuotteet yhteensä (ilman ALV):", bold: true }, ` ${roundedTotal}€`, { text: "\nTuotteiden ALV (25,5 %):", bold: true }, ` ${taxPrice}€`, { text: "\nTyö- ja käsittelymaksu:", bold: true }, ` ${processingFee}€`, { text: "\nYhteensä (sis. ALV 25.5%):", bold: true }, ` ${calculatedPrice}€`],
+				text: [{ text: "\nTuotteet yhteensä (ilman ALV):", bold: true }, ` ${roundedTotal}€`, { text: "\nTuotteiden ALV (25.5%):", bold: true }, ` ${taxPrice}€`, { text: "\nTyö- ja käsittelymaksu:", bold: true }, ` ${processingFee}€`, { text: "\nYhteensä (sis. ALV 25.5%):", bold: true }, ` ${calculatedPrice}€`],
 				style: "rightAlign"
 			},
 			{
@@ -3792,16 +3909,13 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 };
 
 // Stripe payment
-const createPaymentIntent = async (amount, currency, customer, includeCharges = true) => {
-	if (!customer) {
-		console.error("No customer given!");
-		return null;
-	}
-	
-	const userSql = "SELECT * FROM addresses WHERE CustomerID = ? AND AddressTypeID = 1";
-	
-	const customerSql = `SELECT c.CustomerID, c.UserID, u.Name, u.Email, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country 
-	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID WHERE a.AddressTypeID = 1 AND c.UserID = ?`;
+const createPaymentIntent = async (amount, currency, customer, billingAddress, includeCharges = true) => {
+	validateOrderAddress(billingAddress, "billing");
+
+	const customerSql = `SELECT c.CustomerID, c.UserID, u.Name, u.Email
+		FROM customers c
+		INNER JOIN users u ON u.UserID = c.UserID
+		WHERE c.CustomerID = ? AND c.UserID = ?`;
 
 	const originalTotal = Math.round(amount * 100);
 	const taxPrice = includeCharges ? originalTotal * 0.255 : 0;
@@ -3809,32 +3923,23 @@ const createPaymentIntent = async (amount, currency, customer, includeCharges = 
 	const newTotal = originalTotal + taxPrice + processingFee;
 
 	try {
-		const [addressCheck] = await promisePool.query(userSql, [customer.CustomerID]);
-		if (!addressCheck.length) {
-			throw new Error("Missing required billing address data (Street, Postal Code or City)!\nPlease change your address in the profile page");
-		}
-
-		const [user] = await promisePool.query(customerSql, [customer.UserID]);
-		if (!user.length) {
+		const [[user]] = await promisePool.query(customerSql, [customer.CustomerID, customer.UserID]);
+		if (!user) {
 			throw new Error("Customer user account not found");
 		}
 
-
-		const stripeCustomer = await generateStripeCustomer(user[0]);
-		//console.log(stripeCustomer);
-		
+		const stripeCustomer = await generateStripeCustomer({ ...billingAddress, ...user });
 		const paymentIntent = await stripe.paymentIntents.create({
-			amount: Math.round(newTotal), // Amount in cents
+			amount: Math.round(newTotal),
 			currency: currency,
 			customer: stripeCustomer.id,
 			payment_method_types: ["card"]
 		});
-		
+
 		if (includeCharges) {
 			await storeTaxTransaction(paymentIntent.id, taxPrice);
 		}
 
-		//console.log(paymentIntent);
 		return paymentIntent;
 	} catch (error) {
 		throw new Error(`Error while trying to pay: ${error.message ? error.message : error}`);
@@ -5334,7 +5439,8 @@ app.get("/api/profile/addresses", authenticateSession, async (req, res) => {
 	const id = req.user.UserID;
 
 	const customerSql = "SELECT * FROM customers WHERE UserID = ?";
-	const sql = "SELECT * FROM addresses WHERE CustomerID = ?";
+	// const sql = "SELECT * FROM addresses WHERE CustomerID = ?";
+	const sql = "SELECT * FROM addresses WHERE CustomerID = ? AND AddressTypeID IN (1, 2) ORDER BY AddressTypeID, AddressID";
 	try {
 		const [customer] = await promisePool.query(customerSql, [id]);
 		if (!customer.length) {
@@ -5343,9 +5449,8 @@ app.get("/api/profile/addresses", authenticateSession, async (req, res) => {
 
 		const [addresses] = await promisePool.query(sql, [customer[0].CustomerID]);
 		if (!addresses.length) {
-			return res.status(404).json({ message: "No addresses found" });
+			return res.status(200).json(null);
 		}
-
 		return res.status(200).json(addresses);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5368,10 +5473,10 @@ app.get("/api/profile/orders", authenticateSession, async (req, res) => {
 
 		const [orders] = await promisePool.query(sql, [customer[0].CustomerID]);
 		if (!orders.length) {
-			return res.status(404).json({ message: "No orders found" });
+			return res.status(200).json(null);
 		}
 
-		const parseInventory = await attachOrderItems(orders);
+		const parseInventory = await attachOrderDetails(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5395,10 +5500,10 @@ app.get("/api/profile/orders/:id", idValidator, authenticateSession, async (req,
 
 		const [orders] = await promisePool.query(sql, [customer[0].CustomerID, orderId]);
 		if (!orders.length) {
-			return res.status(404).json({ message: "No orders found" });
+			return res.status(200).json(null);
 		}
 
-		const parseInventory = await attachOrderItems(orders);
+		const parseInventory = await attachOrderDetails(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5965,7 +6070,7 @@ app.get("/api/orders", authenticateAdmin, routePagination, async (req, res) => {
 	try {
 		const [orders] = await promisePool.query(sql, [items, offset]);
 
-		const parseInventory = await attachOrderItems(orders);
+		const parseInventory = await attachOrderDetails(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5975,7 +6080,7 @@ app.get("/api/orders", authenticateAdmin, routePagination, async (req, res) => {
 
 app.get("/api/orders/:id", authenticateSession, idValidator, authorizeOrder(true), async (req, res) => {
 	try {
-		const orders = await attachOrderItems([req.order]);
+		const orders = await attachOrderDetails([req.order]);
 		return res.status(200).json(orders);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -5987,7 +6092,7 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 	console.log("API add order accessed");
 	
 	const userId = req.user.UserID;
-	const { TotalPrice, Items, OrderOnly } = req.validatedForm;
+	const { TotalPrice, Items, OrderOnly, AddressMode } = req.validatedForm;
 
 	let connection;
 	let paymentIntent;
@@ -6017,29 +6122,36 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 			console.log(`Price was not as expected from user ${userId}`);
 		}
 
-		paymentIntent = await createPaymentIntent(calculatedPrice, "eur", customer);
+		const orderAddresses = await getCheckoutAddresses(customer.CustomerID, AddressMode);
+		paymentIntent = await createPaymentIntent(calculatedPrice, "eur", customer, orderAddresses.BillingAddress);
 
 		connection = await promisePool.getConnection();
 		await connection.beginTransaction();
 
-		const [result] = await connection.query(
-			`INSERT INTO orders
-				(CustomerID, TotalPrice, OrderTypeID, ReceiptID, Status,
-				Currency, PaymentProvider, TransactionID, PaymentMethod, PaymentStatus)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			[
-				customer.CustomerID,
-				(paymentIntent.amount / 100).toFixed(2),
-				1,
-				generateReceiptId(customer.CustomerID),
-				"verifying",
-				paymentIntent.currency,
-				OrderOnly ? null : "stripe",
-				OrderOnly ? null : paymentIntent.id,
-				OrderOnly ? null : "card",
-				"unpaid"
-			]
+		const { BillingAddressID, ShippingAddressID } = await insertOrderAddresses(
+			connection, customer.CustomerID, orderAddresses
 		);
+
+	const [result] = await connection.query(
+		`INSERT INTO orders
+			(CustomerID, BillingAddressID, ShippingAddressID, TotalPrice, OrderTypeID, ReceiptID, Status,
+			Currency, PaymentProvider, TransactionID, PaymentMethod, PaymentStatus)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		[
+			customer.CustomerID,
+			BillingAddressID,
+			ShippingAddressID,
+			(paymentIntent.amount / 100).toFixed(2),
+			1,
+			generateReceiptId(customer.CustomerID),
+			"verifying",
+			paymentIntent.currency,
+			OrderOnly ? null : "stripe",
+			OrderOnly ? null : paymentIntent.id,
+			OrderOnly ? null : "card",
+			"unpaid"
+		]
+	);
 
 		await insertOrderItems(connection, result.insertId, orderItems);
 
@@ -6114,10 +6226,19 @@ app.patch("/api/orders/update/:id", rateLimitRoute(dataManipulationRateLimiter),
 			}
 		}
 
+		const [paymentOrder] = await attachOrderAddresses([order]);
+		let billingAddress = paymentOrder.BillingAddress;
+
+		// Older orders have no snapshots. Keep their payment retries available.
+		if (order.BillingAddressID == null && order.ShippingAddressID == null) {
+			billingAddress = (await getCheckoutAddresses(order.CustomerID)).BillingAddress;
+		}
+
 		const paymentIntent = await createPaymentIntent(
 			Number(order.TotalPrice),
 			String(order.Currency).toLowerCase(),
 			{ CustomerID: order.CustomerID, UserID: req.user.UserID },
+			billingAddress,
 			false
 		);
 
@@ -6234,14 +6355,10 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 		);
 
 		const [[customer]] = await promisePool.query(
-			`SELECT c.CustomerID, c.UserID, u.Name, u.Email,
-			a.AddressID, a.AddressTypeID, a.Street, a.City,
-			a.State, a.PostalCode, a.Country
-		FROM customers c
-		INNER JOIN users u ON u.UserID = c.UserID
-		LEFT JOIN addresses a
-			ON a.CustomerID = c.CustomerID AND a.AddressTypeID = 1
-		WHERE c.CustomerID = ? AND c.UserID = ?`,
+			`SELECT c.CustomerID, c.UserID, u.Name, u.Email
+			FROM customers c
+			INNER JOIN users u ON u.UserID = c.UserID
+			WHERE c.CustomerID = ? AND c.UserID = ?`,
 			[order.CustomerID, req.user.UserID]
 		);
 
@@ -6251,7 +6368,7 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 			});
 		}
 
-		const [receiptOrder] = await attachOrderItems([updatedOrder]);
+		const [receiptOrder] = await attachOrderDetails([updatedOrder]);
 
 		const receipt = await generateReceipt(
 			receiptOrder,
@@ -6280,8 +6397,7 @@ app.get("/api/users/customers", authenticateAdmin, routePagination, async (req, 
 
 	const { items, offset } = req.pagination;
 	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
-	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LEFT JOIN orders o ON c.CustomerID = o.CustomerID LIMIT ? OFFSET ?`;	
-	//const sql = `SELECT c.*, u.*, a.* FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LIMIT ? OFFSET ?`;
+	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID AND a.AddressTypeID IN (1, 2) LEFT JOIN orders o ON c.CustomerID = o.CustomerID LIMIT ? OFFSET ?`;	
 
 	try {
 		const [customers] = await promisePool.query(sql, [items, offset]);
@@ -6347,7 +6463,7 @@ app.get("/api/users/customers", authenticateAdmin, routePagination, async (req, 
 app.get("/api/addresstypes", routePagination, async (req, res) => {
 	console.log("API addresstypes accessed");
 
-	const sql = "SELECT * FROM address_types";
+	const sql = "SELECT * FROM address_types WHERE AddressTypeID IN (1, 2)";
 	try {
 		const [address_types] = await promisePool.query(sql);
 
@@ -6364,7 +6480,7 @@ app.get("/api/users/customers/addresses", authenticateAdmin, routePagination, as
 
 	const { items, offset } = req.pagination;
 
-	const sql = "SELECT * FROM addresses LIMIT ? OFFSET ?";
+	const sql = "SELECT * FROM addresses WHERE AddressTypeID IN (1, 2) LIMIT ? OFFSET ?";
 	try {
 		const [addresses] = await promisePool.query(sql, [items, offset]);
 
@@ -6380,7 +6496,7 @@ app.get("/api/users/customers/addresses/:id", authenticateAdmin, idValidator, as
 
 	const id = req.validatedId;
 
-	const sql = "SELECT * FROM addresses WHERE AddressID = ?";
+	const sql = "SELECT * FROM addresses WHERE AddressID = ? AND AddressTypeID IN (1, 2)";
 	try {
 		const [addresses] = await promisePool.query(sql, [id]);
 		if (!addresses.length) {
@@ -6520,8 +6636,7 @@ app.get("/api/users/customers/:id", authenticateAdmin, idValidator, async (req, 
 
 	const id = req.validatedId;
 	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
-	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID LEFT JOIN orders o ON c.CustomerID = o.CustomerID WHERE c.CustomerID = ?`;
-	//const sql = `SELECT c.*, u.*, a.* FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID WHERE c.CustomerID = ? `;
+	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID AND a.AddressTypeID IN (1, 2) LEFT JOIN orders o ON c.CustomerID = o.CustomerID WHERE c.CustomerID = ?`;
 
 	try {
 		const [customers] = await promisePool.query(sql, [id]);
@@ -7151,7 +7266,7 @@ app.get("/api/admin/users", authenticateAdmin, routePagination, routeOrderBy, ta
 	FROM users u
 	LEFT JOIN customers c ON u.UserID = c.UserID
 	LEFT JOIN admins ad ON u.UserID = ad.UserID
-	LEFT JOIN addresses a ON c.CustomerID = a.CustomerID
+	LEFT JOIN addresses a ON c.CustomerID = a.CustomerID AND a.AddressTypeID IN (1, 2)
 		${searchQuery} GROUP BY u.UserID  ${orderBySql} LIMIT ? OFFSET ?`;
 	sqlParams.push(items, offset); // Push pagination params after search params
 
@@ -7255,7 +7370,7 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		updateQuery += " WHERE UserID = ?";
 		queryParams.push(userId);
 
-		if (Number(jsonFormFields.Activated) === 1 && !user.Password) {
+		if (Number(jsonFormFields.Activated) === 1 && !oldUser.Password) {
 			throw tokenError("The user must complete their invitation before activation");
 		}
 
@@ -7454,7 +7569,7 @@ app.get("/api/admin/orders", authenticateAdmin, routePagination, routeOrderBy, t
 	try {
 		const [orders] = await promisePool.query(sql, sqlParams);
 
-		const parseInventory = await attachOrderItems(orders);
+		const parseInventory = await attachOrderDetails(orders);
 		return res.status(200).json(parseInventory);
 	} catch (error) {
 		const [status, message] = handleServerError(error);

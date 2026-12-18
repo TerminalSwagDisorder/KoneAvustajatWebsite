@@ -283,6 +283,24 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 		}
 	};
 
+	const orderAddressLabels = {
+		BillingAddress: renderContent("ordersadmin.label.billing_address", "Billing address"),
+		ShippingAddress: renderContent("ordersadmin.label.shipping_address", "Shipping address")
+	};
+
+	const formatOrderAddress = (address) => {
+		if (!address) {
+			return renderContent("ordersadmin.message.order_address_missing", "Address not saved for this order.");
+		}
+
+		return [
+			address.Street,
+			[address.PostalCode, address.City].filter(Boolean).join(" "),
+			address.State,
+			address.Country
+		].filter(Boolean).join(", ");
+	};
+
 	const searchButton = () => {
 		return (
 			<>
@@ -470,10 +488,12 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 			return null;
 		}
 
-		const condensedFields = ["OrderID", "CustomerID", "ReceiptID", "OrderDate", "Status", "TotalPrice", "Items", "PaymentStatus", "PaymentDate"];
+		const condensedFields = ["OrderID", "CustomerID", "ReceiptID", "OrderDate", "Status", "TotalPrice", "Items", "PaymentStatus", "PaymentDate", "BillingAddress", "ShippingAddress"
+		];
 
 		const keysToRender = Object.keys(selectedOrder).filter((key) =>
-			currentOperation === "view" || (currentOperation === "condensedview" && condensedFields.includes(key))
+			!["BillingAddressID", "ShippingAddressID"].includes(key) &&
+			(currentOperation === "view" || condensedFields.includes(key))
 		);
 
 		return (
@@ -486,8 +506,10 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 					{keysToRender.map((key, index) => (
 						<ul key={index}>
 							<li>
-								<b>{key}</b>:{" "}
-								{key === "Url" || key === "Image_Url" ? (
+								<b>{orderAddressLabels[key] || key}</b>:{" "}
+								{["BillingAddress", "ShippingAddress"].includes(key) ? (
+									formatOrderAddress(selectedOrder[key])
+								) : key === "Url" || key === "Image_Url" ? (
 									<a href={selectedOrder[key]} target="_blank" rel="noopener noreferrer">
 										{selectedOrder[key]}
 									</a>
@@ -573,10 +595,14 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 							<CloseButton onClick={() => closeForm()} />
 						</div>
 						<h4 className=" mb-3">{renderContent("ordersadmin.button.modify_order", "Modify order")}</h4>
-						{Object.keys(selectedOrder).map((key, index) => (
+						{Object.keys(selectedOrder)
+							.filter((key) => !["BillingAddressID", "ShippingAddressID"].includes(key))
+							.map((key, index) => (
 							<ul key={index}>
-									<b>{key}</b>:{" "}
-									{viewOnly.includes(key) ? (
+									<b>{orderAddressLabels[key] || key}</b>:{" "}
+									{["BillingAddress", "ShippingAddress"].includes(key) ? (
+										formatOrderAddress(selectedOrder[key])
+									) : viewOnly.includes(key) ? (
 										selectedOrder[key]
 									) : typeof selectedOrder[key] === "object" ? (
 										renderNestedObject(selectedOrder[key])

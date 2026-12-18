@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useSelector, useDispatch } from "react-redux";
-import { Container, Button, Image, CloseButton, ListGroup } from "react-bootstrap";
+import { Container, Button, Image, CloseButton, ListGroup, Form } from "react-bootstrap";
 import {
 	addToShoppingCart,
 	removeFromShoppingCart,
@@ -8,12 +8,12 @@ import {
 	clearShoppingCart
 } from "../redux/shoppingCartSlice";
 import PaymentForm from "./PaymentForm.js";
-import { usePayment, useError } from "../utils/Contexts";
+import { usePayment, useError, useAuth } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
-import { Navigate } from "react-router-dom";
+import { Navigate, Link } from "react-router-dom";
 
 
-const ShoppingCart = ({ postDynamicData, updateDynamicData }) => {
+const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) => {
 	const renderContent = useRenderContent();
     const { displayError } = useError();
     const { clientSecret, setClientSecret } = usePayment();
@@ -23,12 +23,58 @@ const ShoppingCart = ({ postDynamicData, updateDynamicData }) => {
 	const cartEntries = Object.entries(shoppingCart);
 	const [chosenPart, setChosenPart] = useState("");
 	const [formFields, setFormFields] = useState({
+		AddressMode: "default",
 		TotalPrice: 0,
 		Items: {},
 	});
 	const [showPaymentForm, setShowPaymentForm] = useState(false);
 	const [showConfirmOrder, setShowConfirmOrder] = useState(false);
 	const [currentOrder, setCurrentOrder] = useState(null);
+	const { currentUser, isLoading } = useAuth();
+	const customerUserId = currentUser?.RoleID === 2 ? currentUser.UserID : null;
+	const [addresses, setAddresses] = useState([]);
+	const [addressesLoading, setAddressesLoading] = useState(true);
+	const [submitting, setSubmitting] = useState(false);
+
+	useEffect(() => {
+		let active = true;
+		setAddresses([]);
+		setFormFields((previous) => ({ ...previous, AddressMode: "default" }));
+
+		if (!customerUserId) {
+			setAddressesLoading(false);
+			return;
+		}
+
+		setAddressesLoading(true);
+		const loadAddresses = async () => {
+			try {
+				const data = await fetchDynamicData(null, "profile/addresses", null);
+				if (active) setAddresses(data || []);
+			} catch (error) {
+				if (active) displayError(error);
+			} finally {
+				if (active) setAddressesLoading(false);
+			}
+		};
+
+		loadAddresses();
+		return () => { active = false; };
+	}, [customerUserId, fetchDynamicData, displayError]);
+
+	const savedBilling = addresses.find((address) => address.AddressTypeID === 1);
+	const savedShipping = addresses.find((address) => address.AddressTypeID === 2);
+	const billingAddress = formFields.AddressMode === "shipping" ? savedShipping : formFields.AddressMode === "billing" ? savedBilling : savedBilling || savedShipping;
+	const shippingAddress = formFields.AddressMode === "billing" ? savedBilling : formFields.AddressMode === "shipping" ? savedShipping : savedShipping || savedBilling;
+
+	const checkoutDisabled = isLoading || !customerUserId || addressesLoading || !billingAddress || !shippingAddress || submitting || showPaymentForm || showConfirmOrder;
+
+	const formatAddress = (address) => [
+		address?.Street,
+		[address?.PostalCode, address?.City].filter(Boolean).join(" "),
+		address?.State,
+		address?.Country
+	].filter(Boolean).join(", ");
 
 
 	const sortingId = (key) => parseInt(key.split('_')[1], 10);
@@ -87,28 +133,30 @@ const ShoppingCart = ({ postDynamicData, updateDynamicData }) => {
 	};
 
 	const handleSubmit = async (payment) => {
-		formFields.TotalPrice = totalPrice;
-		formFields.Items = allCurrentItems;
-		formFields.OrderOnly = payment === "nopayment" ? true : false;
+		if (checkoutDisabled) return;
+		setSubmitting(true);
 
 		try {
-			const paymentData = await postDynamicData(formFields, "orders/add");
+			const paymentData = await postDynamicData({
+				...formFields,
+				TotalPrice: totalPrice,
+				Items: allCurrentItems,
+				OrderOnly: payment === "nopayment"
+			}, "orders/add");
+
 			if (paymentData && paymentData.clientSecret && paymentData.id) {
 				setClientSecret(paymentData.clientSecret);
 				setCurrentOrder(paymentData.id);
-				if (payment === "payment") {
-					setShowPaymentForm(true);
-				}
-				if (payment === "nopayment") {
-					setShowConfirmOrder(true);
-				}
-				
+				if (payment === "payment") setShowPaymentForm(true);
+				if (payment === "nopayment") setShowConfirmOrder(true);
 			} else {
 				throw new Error("Could not initiate payment. No client secret received!");
 			}
 		} catch (error) {
 			displayError(error);
 			console.error(error);
+		} finally {
+			setSubmitting(false);
 		}
 	};
 
@@ -154,6 +202,52 @@ const ShoppingCart = ({ postDynamicData, updateDynamicData }) => {
 					</ListGroup.Item>
 				))}
 			</ListGroup>
+		);
+	};
+
+	const renderAddressSelection = () => {
+		if (isLoading || addressesLoading) {
+			return <p>{renderContent("shoppingcart.message.loading_addresses", "Loading addresses...")}</p>;
+		}
+
+		if (!customerUserId) {
+			return (
+				<p>
+					{renderContent("shoppingcart.message.customer_required", "Sign in with a customer account to place an order.")}{" "}
+					<Link to="/signin">{renderContent("shoppingcart.button.signin", "Sign in")}</Link>
+				</p>
+			);
+		}
+
+		return (
+			<div className="border rounded p-3 my-3">
+				{savedBilling && savedShipping ? (
+					<Form.Group className="mb-3" controlId="orderAddressMode">
+						<Form.Label>{renderContent("shoppingcart.label.address_selection", "Order addresses")}</Form.Label>
+						<Form.Select
+							value={formFields.AddressMode}
+							disabled={submitting || showPaymentForm || showConfirmOrder}
+							onChange={(event) => setFormFields({ ...formFields, AddressMode: event.target.value })}
+						>
+							<option value="default">{renderContent("shoppingcart.option.address_default", "Use saved billing and shipping addresses")}</option>
+							<option value="billing">{renderContent("shoppingcart.option.address_billing", "Use billing address for both")}</option>
+							<option value="shipping">{renderContent("shoppingcart.option.address_shipping", "Use shipping address for both")}</option>
+						</Form.Select>
+					</Form.Group>
+				) : (
+					<p>{savedBilling || savedShipping
+						? renderContent("shoppingcart.message.single_address", "Your saved address will be used for both billing and shipping.")
+						: renderContent("shoppingcart.message.no_address", "Add a billing or shipping address in your profile before ordering.")}
+					</p>
+				)}
+				{billingAddress && shippingAddress && (
+					<>
+						<p><strong>{renderContent("shoppingcart.label.billing_address", "Billing address")}:</strong> {formatAddress(billingAddress)}</p>
+						<p><strong>{renderContent("shoppingcart.label.shipping_address", "Shipping address")}:</strong> {formatAddress(shippingAddress)}</p>
+					</>
+				)}
+				<Link to="/profile">{renderContent("shoppingcart.button.edit_addresses", "Edit saved addresses")}</Link>
+			</div>
 		);
 	};
 
@@ -232,12 +326,13 @@ const ShoppingCart = ({ postDynamicData, updateDynamicData }) => {
 			<Button className="user-select-button" onClick={() => handleClearCart()}>
 				{renderContent("shoppingcart.button.clear_cart", "Clear Cart")}
 			</Button>
+			{renderAddressSelection()}
 			{allCurrentItems && (
 				 <>
-				<Button className="user-select-button" onClick={() => handleSubmit("payment")}>
+				<Button className="user-select-button" onClick={() => handleSubmit("payment")} disabled={checkoutDisabled}>
 					{renderContent("shoppingcart.button.proceed", "Proceed with order")}
 				</Button>
-				<Button className="user-select-button" onClick={() => handleSubmit("nopayment")}>
+				<Button className="user-select-button" onClick={() => handleSubmit("nopayment")} disabled={checkoutDisabled}>
 					{renderContent("shoppingcart.button.proceed_nopay", "Proceed with order without paying")}
 				</Button>
 				</>

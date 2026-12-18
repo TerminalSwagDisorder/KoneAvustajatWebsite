@@ -114,7 +114,7 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 			console.log(adressTypeData);
 			if (data) {
 				setCurrentAddress(data);
-				setCurrentAddressType(data[0].AddressTypeID || 1);
+				setCurrentAddressType(data[0]?.AddressTypeID || 1);
 			}
 		} catch (error) {
 			displayError(error);
@@ -125,7 +125,7 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 	const fetchOrders = async () => {
 		try {
 			const orderData = await fetchDynamicData(null, "profile/orders", null);
-			if (orderData) {
+			if (orderData.length) {
 				setOrders(orderData);
 				const currentOrderData = await fetchDynamicData(null, `orders/${orderData[orderData.length - 1].OrderID}`, null);
 				if (currentOrderData) setCurrentOrder(currentOrderData);
@@ -361,8 +361,26 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 		}
 	};
 
+	const orderAddressLabels = {
+		BillingAddress: renderContent("profile.label.billing_address", "Billing address"),
+		ShippingAddress: renderContent("profile.label.shipping_address", "Shipping address")
+	};
+
+	const formatOrderAddress = (address) => {
+		if (!address) {
+			return renderContent("profile.message.order_address_missing", "Address not saved for this order.");
+		}
+
+		return [
+			address.Street,
+			[address.PostalCode, address.City].filter(Boolean).join(" "),
+			address.State,
+			address.Country
+		].filter(Boolean).join(", ");
+	};
+
 	const renderCurrentOrder = () => {
-		const allowedFields = ["ReceiptID", "OrderDate", "Status", "TotalPrice", "PaymentMethod", "TransactionID", "PaymentStatus", "PaymentDate", "Items"];
+	const allowedFields = ["ReceiptID", "OrderDate", "Status", "TotalPrice", "PaymentMethod", "TransactionID", "PaymentStatus", "PaymentDate", "BillingAddress", "ShippingAddress", "Items"];
 		const ignoreKeys = ["totalPrice", "table"];
 		const partNameMapping = {
 			chassis: "Chassis",
@@ -404,7 +422,10 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 									</ListGroup.Item>
 								) : (
 									<ListGroup.Item>
-										<span>{key}</span>: {val ? val : renderContent("profile.message.no_value", "No value")} <br />
+										<span>{orderAddressLabels[key] || key}</span>:{" "}
+										{["BillingAddress", "ShippingAddress"].includes(key)
+											? formatOrderAddress(val)
+											: val || renderContent("profile.message.no_value", "No value")} <br />
 									</ListGroup.Item>
 								)
 						))}
@@ -494,7 +515,8 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 
 	const renderOrderDetails = (data) => {
 		const allowedFields = ["Items", "Name", "Manufacturer", "ModelNumber", "SerialNumber", "Price", "Image", "Image_Url", "Url", "chassis", "cpu", "cpu_cooler", "gpu", "memory", "motherboard", "psu", "storage", "usedParts", "completedBuild", "quantity"];
-		const topFields = ["ReceiptID", "OrderDate", "Status", "TotalPrice", "PaymentMethod", "TransactionID", "PaymentStatus", "PaymentDate"];
+		const topFields = ["ReceiptID", "OrderDate", "Status", "TotalPrice", "PaymentMethod", "TransactionID", "PaymentStatus", "PaymentDate", "BillingAddress", "ShippingAddress"
+		];
 
 		const partNameMapping = {
 			chassis: "Chassis",
@@ -515,7 +537,8 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 				)}
 				{Object.entries(data).map(([key, value], index) => topFields.includes(key) && (
 					<ul key={index}>
-				  		<b>{key}</b>:{" "} {value}
+						<b>{orderAddressLabels[key] || key}</b>:{" "}
+						{["BillingAddress", "ShippingAddress"].includes(key) ? formatOrderAddress(value) : value}
 				  	</ul>
 				))}
 
