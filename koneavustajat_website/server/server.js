@@ -1118,8 +1118,27 @@ const addressSchema = Joi.object({
 		})
 });
 
+const checkoutAddressSchema = Joi.object({
+	Street: Joi.string().trim().max(100).required(),
+	City: Joi.string().trim().max(100).required(),
+	State: Joi.string().trim().max(100).allow("").default(""),
+	PostalCode: Joi.string().trim().max(20).required(),
+	Country: Joi.string().trim().max(100).required()
+}).unknown(false);
+
 const orderSchema = Joi.object({
 	AddressMode: Joi.string().valid("default", "billing", "shipping").default("default"),
+	ShippingAddress: checkoutAddressSchema.optional(),
+	BillingAddress: checkoutAddressSchema.optional(),
+	SaveShippingAddress: Joi.boolean().default(false),
+	SaveBillingAddress: Joi.boolean().default(false),
+	currentPassword: Joi.string().allow("").optional().trim()
+		.pattern(/^(?=.*[A-Z])(?=.*\d)[\w!@#$%^&*()_\-+=\[\]{}:;"'<>,.?\/]{9,}$/)
+		.messages({
+			"string.pattern.base": "Invalid password format for current password.",
+			"string.empty": "Current password cannot be empty",
+			"any.required": "Current password is required"
+		}),
 	TotalPrice: Joi.number().min(0).optional(),
 	OrderOnly: Joi.boolean().default(false),
 	Items: Joi.array()
@@ -3428,11 +3447,11 @@ const validateOrderAddress = (address, label) => {
 	const requiredFields = ["Street", "City", "PostalCode", "Country"];
 
 	if (!address || requiredFields.some((field) => !String(address[field] || "").trim())) {
-		throw invalidOrderAddress(`The ${label} address needs a street, city, postal code and country. Update it in your profile.`);
+		throw invalidOrderAddress(`The ${label} address needs a street, city, postal code and country. Complete the address before ordering.`);
 	}
 };
 
-const getCheckoutAddresses = async (customerId, addressMode = "default", queryable = promisePool) => {
+const getCheckoutAddresses = async (customerId, addressMode = "default", manualAddresses = {}, queryable = promisePool) => {
 	if (!["default", "billing", "shipping"].includes(addressMode)) {
 		throw invalidOrderAddress("Invalid address selection");
 	}
@@ -3453,13 +3472,62 @@ const getCheckoutAddresses = async (customerId, addressMode = "default", queryab
 	const billing = addresses.find((address) => address.AddressTypeID === 1);
 	const shipping = addresses.find((address) => address.AddressTypeID === 2);
 
-	const BillingAddress = addressMode === "shipping" ? shipping : addressMode === "billing" ? billing : billing || shipping;
-	const ShippingAddress = addressMode === "billing" ? billing : addressMode === "shipping" ? shipping : shipping || billing;
+	const BillingAddress = manualAddresses.BillingAddress || (addressMode === "shipping" ? shipping : addressMode === "billing" ? billing : billing || shipping);
+	const ShippingAddress = manualAddresses.ShippingAddress || (addressMode === "billing" ? billing : addressMode === "shipping" ? shipping : shipping || billing);
 
 	validateOrderAddress(BillingAddress, "billing");
 	validateOrderAddress(ShippingAddress, "shipping");
 
 	return { BillingAddress, ShippingAddress };
+};
+
+// Requires an active transaction. Used by checkout and profile address creation.
+const saveProfileAddress = async (connection, customerId, addressTypeId, address, replaceExisting = true) => {
+	if (![1, 2].includes(addressTypeId)) {
+		throw invalidOrderAddress("Invalid profile address type");
+	}
+	validateOrderAddress(address, "profile");
+
+	const [[customer]] = await connection.query(
+		"SELECT CustomerID FROM customers WHERE CustomerID = ? FOR UPDATE",
+		[customerId]
+	);
+	if (!customer) throw invalidOrderAddress("Customer not found");
+
+	const [existing] = await connection.query(
+		"SELECT AddressID FROM addresses WHERE CustomerID = ? AND AddressTypeID = ? FOR UPDATE",
+		[customerId, addressTypeId]
+	);
+	if (existing.length > 1) {
+		throw invalidOrderAddress("Multiple saved addresses of the same type were found. Please contact support.");
+	}
+	if (existing.length && !replaceExisting) {
+		throw invalidOrderAddress("This address type already exists. Refresh your profile and edit the existing address.");
+	}
+
+	const values = [
+		address.Street,
+		address.City,
+		address.State || null,
+		address.PostalCode,
+		address.Country
+	];
+
+	if (existing.length) {
+		await connection.query(
+			`UPDATE addresses SET Street = ?, City = ?, State = ?, PostalCode = ?, Country = ?
+			WHERE AddressID = ? AND CustomerID = ? AND AddressTypeID = ?`,
+			[...values, existing[0].AddressID, customerId, addressTypeId]
+		);
+		return existing[0].AddressID;
+	}
+
+	const [result] = await connection.query(
+		`INSERT INTO addresses (Street, City, State, PostalCode, Country, CustomerID, AddressTypeID)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		[...values, customerId, addressTypeId]
+	);
+	return result.insertId;
 };
 
 const insertOrderAddresses = async (connection, customerId, addresses) => {
@@ -5448,9 +5516,7 @@ app.get("/api/profile/addresses", authenticateSession, async (req, res) => {
 		}
 
 		const [addresses] = await promisePool.query(sql, [customer[0].CustomerID]);
-		if (!addresses.length) {
-			return res.status(200).json(null);
-		}
+		
 		return res.status(200).json(addresses);
 	} catch (error) {
 		const [status, message] = handleServerError(error);
@@ -6092,7 +6158,8 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 	console.log("API add order accessed");
 	
 	const userId = req.user.UserID;
-	const { TotalPrice, Items, OrderOnly, AddressMode } = req.validatedForm;
+	// const { TotalPrice, Items, OrderOnly, AddressMode } = req.validatedForm;
+	const { TotalPrice, Items, OrderOnly, AddressMode, ShippingAddress, BillingAddress, SaveShippingAddress, SaveBillingAddress, currentPassword } = req.validatedForm;
 
 	let connection;
 	let paymentIntent;
@@ -6103,6 +6170,19 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 
 		if (!customer) {
 			return res.status(401).json({ message: "User is not a customer!" });
+		}
+
+		if ((SaveShippingAddress && !ShippingAddress) || (SaveBillingAddress && !BillingAddress)) {
+			throw invalidOrderAddress("Only a manually entered address can be saved from checkout");
+		}
+
+		if (SaveShippingAddress || SaveBillingAddress) {
+			if (!currentPassword) {
+				throw invalidOrderAddress("Enter your current password to save addresses to your profile");
+			}
+			if (!await bcrypt.compare(currentPassword, req.user.Password)) {
+				return res.status(403).json({ message: "Current password is incorrect" });
+			}
 		}
 
 		const orderItems = await processItems(Items);
@@ -6122,11 +6202,18 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 			console.log(`Price was not as expected from user ${userId}`);
 		}
 
-		const orderAddresses = await getCheckoutAddresses(customer.CustomerID, AddressMode);
+		const orderAddresses = await getCheckoutAddresses(customer.CustomerID, AddressMode, { ShippingAddress, BillingAddress });
 		paymentIntent = await createPaymentIntent(calculatedPrice, "eur", customer, orderAddresses.BillingAddress);
 
 		connection = await promisePool.getConnection();
 		await connection.beginTransaction();
+
+		if (SaveShippingAddress) {
+			await saveProfileAddress(connection, customer.CustomerID, 2, orderAddresses.ShippingAddress);
+		}
+		if (SaveBillingAddress) {
+			await saveProfileAddress(connection, customer.CustomerID, 1, orderAddresses.BillingAddress);
+		}
 
 		const { BillingAddressID, ShippingAddressID } = await insertOrderAddresses(
 			connection, customer.CustomerID, orderAddresses
@@ -6155,13 +6242,22 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 
 		await insertOrderItems(connection, result.insertId, orderItems);
 
+		let profileAddresses;
+		if (SaveShippingAddress || SaveBillingAddress) {
+			[profileAddresses] = await connection.query(
+				"SELECT * FROM addresses WHERE CustomerID = ? AND AddressTypeID IN (1, 2) ORDER BY AddressTypeID, AddressID",
+				[customer.CustomerID]
+			);
+		}
+
 		await connection.commit();
 		orderSaved = true;
 
 		return res.status(200).json({
 			message: "Added order successfully",
 			id: result.insertId,
-			clientSecret: paymentIntent.client_secret
+			clientSecret: paymentIntent.client_secret,
+			profileAddresses
 		});
 	} catch (error) {
 		if (connection && !orderSaved) {
@@ -6512,57 +6608,49 @@ app.get("/api/users/customers/addresses/:id", authenticateAdmin, idValidator, as
 
 app.post("/api/users/customers/addresses/add", authenticateSession, formFieldsValidator(addressSchema), async (req, res) => {
 	console.log("API add address accessed");
-
-	const userId = req.user.UserID;
+	
 	const jsonFormFields = req.validatedForm;
-	const { CustomerID, AddressTypeID, Street, City, State, PostalCode, Country } = jsonFormFields;	
-	const allowedFields = ["AddressTypeID", "Street", "City", "State", "PostalCode", "Country"];
-	const customerSql = "SELECT * FROM customers WHERE UserID = ?";
+	let connection;
 
 	try {
-		const match = await bcrypt.compare(jsonFormFields.currentPassword, req.user.Password);
-		if (!match) {
+		if (!await bcrypt.compare(jsonFormFields.currentPassword, req.user.Password)) {
 			return res.status(403).json({ message: "Current password is incorrect" });
 		}
 
-		if (!Street || !City || !PostalCode || !Country) {
-			return res.status(400).json({ message: "All required form fields were not provided" });
-		}
-		const [customer] = await promisePool.query(customerSql, [userId]);
-		if (!customer.length) {
+		const [[customer]] = await promisePool.query(
+			"SELECT CustomerID FROM customers WHERE UserID = ?",
+			[req.user.UserID]
+		);
+		if (!customer) {
 			return res.status(401).json({ message: "User is not a customer!" });
 		}
 
-		let insertQuery = `INSERT INTO addresses SET `;
-		let queryParams = [];
+		connection = await promisePool.getConnection();
+		await connection.beginTransaction();
 
-		// More dynamic way of updating content
-		for (const key in jsonFormFields) {
-			console.log(key);
-			if (allowedFields.includes(key)) {
-				if (jsonFormFields[key] !== "") {
-					insertQuery += key.charAt(0).toUpperCase() + key.slice(1) + " = ?, ";
-					queryParams.push(jsonFormFields[key]);
-				}
+		const addressId = await saveProfileAddress(
+			connection, customer.CustomerID, jsonFormFields.AddressTypeID, jsonFormFields, false
+		);
+
+		await connection.commit();
+
+		return res.status(200).json({
+			message: "Added address successfully",
+			id: addressId
+		});
+	} catch (error) {
+		if (connection) {
+			try {
+				await connection.rollback();
+			} catch (rollbackError) {
+				console.error("Address rollback failed:", rollbackError);
 			}
 		}
 
-		if (queryParams.length > 0) {
-			insertQuery = insertQuery.slice(0, -2);
-		}
-
-		if (queryParams.length === 0) {
-			return res.status(400).json({ message: "No valid fields provided for query!" });
-		}
-
-		insertQuery += ", CustomerID = ?";
-		queryParams.push(parseInt(customer[0].CustomerID));
-
-		const [result] = await promisePool.query(insertQuery, queryParams);
-		return res.status(200).json({ message: "Added address successfully", id: result.insertId });
-	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });
+	} finally {
+		connection?.release();
 	}
 });
 

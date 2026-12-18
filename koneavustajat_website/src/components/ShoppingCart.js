@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { Container, Button, Image, CloseButton, ListGroup, Form } from "react-bootstrap";
 import {
@@ -12,6 +12,47 @@ import { usePayment, useError, useAuth } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
 import { Navigate, Link } from "react-router-dom";
 
+const emptyCheckoutAddress = () => ({
+	Street: "",
+	City: "",
+	State: "",
+	PostalCode: "",
+	Country: "FI"
+});
+
+const createCheckoutFields = (addresses = null) => {
+	const billing = addresses?.find((address) => address.AddressTypeID === 1);
+	const shipping = addresses?.find((address) => address.AddressTypeID === 2);
+
+	return {
+		UseSameAddress: !(billing && shipping),
+		ShippingSource: shipping ? "shipping" : billing ? "billing" : "manual",
+		BillingSource: billing ? "billing" : "manual",
+		ShippingAddress: emptyCheckoutAddress(),
+		BillingAddress: emptyCheckoutAddress(),
+		SaveShippingAddress: addresses !== null && !billing && !shipping,
+		SaveBillingAddress: false,
+		currentPassword: ""
+	};
+};
+
+const getCheckoutAddressData = (fields) => {
+	const manualShipping = fields.ShippingSource === "manual";
+	const manualBilling = fields.UseSameAddress ? manualShipping : fields.BillingSource === "manual";
+	const saveShipping = manualShipping && fields.SaveShippingAddress;
+	const saveBilling = manualBilling && fields.SaveBillingAddress;
+
+	return {
+		AddressMode: fields.UseSameAddress && !manualShipping ? fields.ShippingSource : "default",
+		ShippingAddress: manualShipping ? fields.ShippingAddress : undefined,
+		BillingAddress: manualBilling
+			? (fields.UseSameAddress ? fields.ShippingAddress : fields.BillingAddress)
+			: undefined,
+		SaveShippingAddress: saveShipping,
+		SaveBillingAddress: saveBilling,
+		currentPassword: saveShipping || saveBilling ? fields.currentPassword : undefined
+	};
+};
 
 const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) => {
 	const renderContent = useRenderContent();
@@ -22,24 +63,21 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 	const cartItems = Object.values(shoppingCart);
 	const cartEntries = Object.entries(shoppingCart);
 	const [chosenPart, setChosenPart] = useState("");
-	const [formFields, setFormFields] = useState({
-		AddressMode: "default",
-		TotalPrice: 0,
-		Items: {},
-	});
+	const [formFields, setFormFields] = useState(() => createCheckoutFields());
 	const [showPaymentForm, setShowPaymentForm] = useState(false);
 	const [showConfirmOrder, setShowConfirmOrder] = useState(false);
 	const [currentOrder, setCurrentOrder] = useState(null);
 	const { currentUser, isLoading } = useAuth();
 	const customerUserId = currentUser?.RoleID === 2 ? currentUser.UserID : null;
-	const [addresses, setAddresses] = useState([]);
+	const [addresses, setAddresses] = useState(null);
 	const [addressesLoading, setAddressesLoading] = useState(true);
 	const [submitting, setSubmitting] = useState(false);
+	const addressFormRef = useRef(null);
 
 	useEffect(() => {
 		let active = true;
-		setAddresses([]);
-		setFormFields((previous) => ({ ...previous, AddressMode: "default" }));
+		setAddresses(null);
+		setFormFields(createCheckoutFields());
 
 		if (!customerUserId) {
 			setAddressesLoading(false);
@@ -50,7 +88,12 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		const loadAddresses = async () => {
 			try {
 				const data = await fetchDynamicData(null, "profile/addresses", null);
-				if (active) setAddresses(data || []);
+				if (!Array.isArray(data)) throw new Error("Could not load saved addresses");
+
+				if (active) {
+					setAddresses(data);
+					setFormFields(createCheckoutFields(data));
+				}
 			} catch (error) {
 				if (active) displayError(error);
 			} finally {
@@ -62,12 +105,62 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		return () => { active = false; };
 	}, [customerUserId, fetchDynamicData, displayError]);
 
-	const savedBilling = addresses.find((address) => address.AddressTypeID === 1);
-	const savedShipping = addresses.find((address) => address.AddressTypeID === 2);
-	const billingAddress = formFields.AddressMode === "shipping" ? savedShipping : formFields.AddressMode === "billing" ? savedBilling : savedBilling || savedShipping;
-	const shippingAddress = formFields.AddressMode === "billing" ? savedBilling : formFields.AddressMode === "shipping" ? savedShipping : savedShipping || savedBilling;
+	const savedBilling = addresses?.find((address) => address.AddressTypeID === 1);
+	const savedShipping = addresses?.find((address) => address.AddressTypeID === 2);
+	const addressData = getCheckoutAddressData(formFields);
 
-	const checkoutDisabled = isLoading || !customerUserId || addressesLoading || !billingAddress || !shippingAddress || submitting || showPaymentForm || showConfirmOrder;
+	const shippingAddress = formFields.ShippingSource === "manual" ? formFields.ShippingAddress
+		: formFields.ShippingSource === "shipping" ? savedShipping : savedBilling;
+	const billingAddress = formFields.UseSameAddress ? shippingAddress
+		: formFields.BillingSource === "manual" ? formFields.BillingAddress : savedBilling;
+
+	const addressControlsDisabled = submitting || showPaymentForm || showConfirmOrder;
+	const checkoutDisabled = isLoading || !customerUserId || addressesLoading || addresses === null
+		|| !shippingAddress || !billingAddress || addressControlsDisabled;
+
+	const changeAddressSource = (field, value) => {
+		setFormFields((previous) => ({
+			...previous,
+			[field]: value,
+			SaveShippingAddress: field === "ShippingSource" ? false : previous.SaveShippingAddress,
+			SaveBillingAddress: field === "BillingSource" || previous.UseSameAddress ? false : previous.SaveBillingAddress,
+			currentPassword: ""
+		}));
+	};
+
+	const changeSameAddress = (checked) => {
+		setFormFields((previous) => {
+			const shippingSource = !checked && previous.ShippingSource === "billing" ? "manual" : previous.ShippingSource;
+
+			return {
+				...previous,
+				UseSameAddress: checked,
+				ShippingSource: shippingSource,
+				SaveShippingAddress: shippingSource === "manual" && previous.SaveShippingAddress,
+				SaveBillingAddress: false,
+				currentPassword: ""
+			};
+		});
+	};
+
+	const changeManualAddress = (role, field, value) => {
+		setFormFields((previous) => ({
+			...previous,
+			[role]: { ...previous[role], [field]: value }
+		}));
+	};
+
+	const changeSaveAddress = (field, checked) => {
+		setFormFields((previous) => {
+			const next = { ...previous, [field]: checked };
+
+			if (!next.SaveShippingAddress && !next.SaveBillingAddress) {
+				next.currentPassword = "";
+			}
+
+			return next;
+		});
+	};
 
 	const formatAddress = (address) => [
 		address?.Street,
@@ -75,7 +168,6 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		address?.State,
 		address?.Country
 	].filter(Boolean).join(", ");
-
 
 	const sortingId = (key) => parseInt(key.split('_')[1], 10);
 	const usedPartsItems = cartEntries
@@ -133,18 +225,33 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 	};
 
 	const handleSubmit = async (payment) => {
-		if (checkoutDisabled) return;
+		if (checkoutDisabled || !addressFormRef.current?.reportValidity()) return;
 		setSubmitting(true);
 
 		try {
 			const paymentData = await postDynamicData({
-				...formFields,
+				...addressData,
 				TotalPrice: totalPrice,
 				Items: allCurrentItems,
 				OrderOnly: payment === "nopayment"
 			}, "orders/add");
 
 			if (paymentData && paymentData.clientSecret && paymentData.id) {
+				if (Array.isArray(paymentData.profileAddresses)) {
+					setAddresses(paymentData.profileAddresses);
+					displayError(
+						renderContent("shoppingcart.message.addresses_saved", "Addresses saved to your profile."),
+						"success"
+					);
+				}
+
+				setFormFields((previous) => ({
+					...previous,
+					SaveShippingAddress: false,
+					SaveBillingAddress: false,
+					currentPassword: ""
+				}));
+
 				setClientSecret(paymentData.clientSecret);
 				setCurrentOrder(paymentData.id);
 				if (payment === "payment") setShowPaymentForm(true);
@@ -205,6 +312,34 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		);
 	};
 
+	const renderManualAddress = (role) => {
+		const fields = [
+			["Street", "Street address", 100, "address-line1"],
+			["PostalCode", "Postal code", 20, "postal-code"],
+			["City", "City", 100, "address-level2"],
+			["State", "State / region (optional)", 100, "address-level1"],
+			["Country", "Country", 100, "country"]
+		];
+		const purpose = role === "ShippingAddress" ? "shipping" : "billing";
+
+		return fields.map(([field, label, maxLength, autocomplete]) => (
+			<Form.Group className="mb-2" controlId={`checkout${role}${field}`} key={field}>
+				<Form.Label>
+					{renderContent(`shoppingcart.label.address_${field.toLowerCase()}`, label)}
+				</Form.Label>
+				<Form.Control
+					type="text"
+					name={`${role}.${field}`}
+					value={formFields[role][field]}
+					maxLength={maxLength}
+					required={field !== "State"}
+					autoComplete={`section-checkout-${purpose} ${purpose} ${autocomplete}`}
+					onChange={(event) => changeManualAddress(role, field, event.target.value)}
+				/>
+			</Form.Group>
+		));
+	};
+
 	const renderAddressSelection = () => {
 		if (isLoading || addressesLoading) {
 			return <p>{renderContent("shoppingcart.message.loading_addresses", "Loading addresses...")}</p>;
@@ -219,35 +354,141 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 			);
 		}
 
+		if (addresses === null) {
+			return (
+				<p>
+					{renderContent("shoppingcart.message.address_load_failed", "Saved addresses could not be loaded. Refresh this page before continuing.")}
+				</p>
+			);
+		}
+
 		return (
-			<div className="border rounded p-3 my-3">
-				{savedBilling && savedShipping ? (
-					<Form.Group className="mb-3" controlId="orderAddressMode">
-						<Form.Label>{renderContent("shoppingcart.label.address_selection", "Order addresses")}</Form.Label>
-						<Form.Select
-							value={formFields.AddressMode}
-							disabled={submitting || showPaymentForm || showConfirmOrder}
-							onChange={(event) => setFormFields({ ...formFields, AddressMode: event.target.value })}
-						>
-							<option value="default">{renderContent("shoppingcart.option.address_default", "Use saved billing and shipping addresses")}</option>
-							<option value="billing">{renderContent("shoppingcart.option.address_billing", "Use billing address for both")}</option>
-							<option value="shipping">{renderContent("shoppingcart.option.address_shipping", "Use shipping address for both")}</option>
-						</Form.Select>
+			<Form
+				ref={addressFormRef}
+				className="border rounded p-3 my-3"
+				onSubmit={(event) => event.preventDefault()}
+			>
+				<fieldset disabled={addressControlsDisabled}>
+					<Form.Check
+						className="mb-3"
+						id="checkoutSameAddress"
+						label={renderContent("shoppingcart.label.same_address", "Use the same address for shipping and billing")}
+						checked={formFields.UseSameAddress}
+						onChange={(event) => changeSameAddress(event.target.checked)}
+					/>
+
+					<Form.Group className="mb-3" controlId="checkoutShippingSource">
+						<Form.Label>
+							{formFields.UseSameAddress
+								? renderContent("shoppingcart.label.shared_address", "Shipping and billing address")
+								: renderContent("shoppingcart.label.shipping_address", "Shipping address")}
+						</Form.Label>
+
+						{(savedShipping || (formFields.UseSameAddress && savedBilling)) && (
+							<Form.Select
+								value={formFields.ShippingSource}
+								onChange={(event) => changeAddressSource("ShippingSource", event.target.value)}
+							>
+								{savedShipping && (
+									<option value="shipping">
+										{renderContent("shoppingcart.option.saved_shipping", "Use my saved shipping address")}
+									</option>
+								)}
+								{formFields.UseSameAddress && savedBilling && (
+									<option value="billing">
+										{renderContent("shoppingcart.option.saved_billing", "Use my saved billing address")}
+									</option>
+								)}
+								<option value="manual">
+									{renderContent("shoppingcart.option.manual_address", "Enter an address manually")}
+								</option>
+							</Form.Select>
+						)}
 					</Form.Group>
-				) : (
-					<p>{savedBilling || savedShipping
-						? renderContent("shoppingcart.message.single_address", "Your saved address will be used for both billing and shipping.")
-						: renderContent("shoppingcart.message.no_address", "Add a billing or shipping address in your profile before ordering.")}
-					</p>
-				)}
-				{billingAddress && shippingAddress && (
-					<>
-						<p><strong>{renderContent("shoppingcart.label.billing_address", "Billing address")}:</strong> {formatAddress(billingAddress)}</p>
-						<p><strong>{renderContent("shoppingcart.label.shipping_address", "Shipping address")}:</strong> {formatAddress(shippingAddress)}</p>
-					</>
-				)}
-				<Link to="/profile">{renderContent("shoppingcart.button.edit_addresses", "Edit saved addresses")}</Link>
-			</div>
+
+					{formFields.ShippingSource === "manual"
+						? renderManualAddress("ShippingAddress")
+						: <p>{formatAddress(shippingAddress)}</p>}
+
+					{!formFields.UseSameAddress && (
+						<>
+							<Form.Group className="mb-3 mt-3" controlId="checkoutBillingSource">
+								<Form.Label>
+									{renderContent("shoppingcart.label.billing_address", "Billing address")}
+								</Form.Label>
+
+								{savedBilling && (
+									<Form.Select
+										value={formFields.BillingSource}
+										onChange={(event) => changeAddressSource("BillingSource", event.target.value)}
+									>
+										<option value="billing">
+											{renderContent("shoppingcart.option.saved_billing", "Use my saved billing address")}
+										</option>
+										<option value="manual">
+											{renderContent("shoppingcart.option.manual_address", "Enter an address manually")}
+										</option>
+									</Form.Select>
+								)}
+							</Form.Group>
+
+							{formFields.BillingSource === "manual"
+								? renderManualAddress("BillingAddress")
+								: <p>{formatAddress(billingAddress)}</p>}
+						</>
+					)}
+
+					{addressData.ShippingAddress && (
+						<Form.Check
+							className="mt-3"
+							id="checkoutSaveShipping"
+							label={savedShipping
+								? renderContent("shoppingcart.label.replace_shipping", "Replace my saved shipping address")
+								: renderContent("shoppingcart.label.save_shipping", "Save as my shipping address")}
+							checked={addressData.SaveShippingAddress}
+							onChange={(event) => changeSaveAddress("SaveShippingAddress", event.target.checked)}
+						/>
+					)}
+
+					{addressData.BillingAddress && (
+						<Form.Check
+							id="checkoutSaveBilling"
+							label={savedBilling
+								? renderContent("shoppingcart.label.replace_billing", "Replace my saved billing address")
+								: renderContent("shoppingcart.label.save_billing", "Save as my billing address")}
+							checked={addressData.SaveBillingAddress}
+							onChange={(event) => changeSaveAddress("SaveBillingAddress", event.target.checked)}
+						/>
+					)}
+
+					{(addressData.SaveShippingAddress || addressData.SaveBillingAddress) && (
+						<Form.Group className="my-3" controlId="checkoutCurrentPassword">
+							<Form.Label>
+								{renderContent("shoppingcart.label.current_password", "Current password")}
+							</Form.Label>
+							<Form.Control
+								type="password"
+								name="currentPassword"
+								autoComplete="current-password"
+								value={formFields.currentPassword}
+								maxLength={1024}
+								required
+								onChange={(event) => setFormFields({
+									...formFields,
+									currentPassword: event.target.value
+								})}
+							/>
+							<Form.Text>
+								{renderContent("shoppingcart.message.password_for_saving", "Your password is required only when saving addresses to your profile.")}
+							</Form.Text>
+						</Form.Group>
+					)}
+				</fieldset>
+
+				<Link to="/profile">
+					{renderContent("shoppingcart.button.edit_addresses", "Edit saved addresses")}
+				</Link>
+			</Form>
 		);
 	};
 
