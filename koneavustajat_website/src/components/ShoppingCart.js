@@ -10,7 +10,7 @@ import {
 import PaymentForm from "./PaymentForm.js";
 import { usePayment, useError, useAuth } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
-import { Navigate, Link } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 
 const emptyCheckoutAddress = () => ({
 	Street: "",
@@ -60,6 +60,7 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
     const { clientSecret, setClientSecret } = usePayment();
 	const shoppingCart = useSelector((state) => state.shoppingCart.shoppingCart);
 	const dispatch = useDispatch();
+	const navigate = useNavigate();
 	const cartItems = Object.values(shoppingCart);
 	const cartEntries = Object.entries(shoppingCart);
 	const [chosenPart, setChosenPart] = useState("");
@@ -267,17 +268,31 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		}
 	};
 
-	const handlePaymentSuccess = async (transactionId) => {
-		const verifyPayment = await updateDynamicData({ TransactionID: transactionId }, `orders/update/${currentOrder}/verify`, null, null);
-		if (verifyPayment) {
-			displayError("Order Succeeded!", "success");
-			handleClearCart();
+	const handlePaymentResult = async (transactionId, stripeMessage = "") => {
+		try {
+			const result = await updateDynamicData(
+				{ TransactionID: transactionId },
+				`orders/update/${currentOrder}/verify`
+			);
+
+			if (!["paid", "unpaid", "failed"].includes(result?.PaymentStatus)) {
+				throw new Error("Could not confirm the order's payment status.");
+			}
+
+			const failed = result.PaymentStatus === "failed";
+			displayError(
+				failed && stripeMessage ? `${stripeMessage} ${result.message}` : result.message,
+				failed ? "error" : "success"
+			);
+
 			setShowPaymentForm(false);
 			setShowConfirmOrder(false);
-			return <Navigate to="/profile" />;
-			
-		} else {
-			displayError("Payment failed!")
+			setClientSecret(null);
+			setCurrentOrder(null);
+			handleClearCart();
+			navigate("/profile");
+		} catch (error) {
+			displayError(error);
 		}
 	};
 	
@@ -581,13 +596,14 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 			{showPaymentForm && clientSecret && (
 				<PaymentForm
 					clientSecret={clientSecret}
-					onPaymentSuccess={handlePaymentSuccess}
+					onPaymentSuccess={handlePaymentResult}
+					onPaymentFailure={handlePaymentResult}
 					onCancel={cancelPayment}
 				/>
 			)}
 			{showConfirmOrder && currentOrder && (
 				<div>
-				<Button onClick={() => handlePaymentSuccess(null)}>
+				<Button onClick={() => handlePaymentResult(null)}>
 					{renderContent("shoppingcart.button.confirm_nopay", "Confirm order")}
 				</Button>
 				<Button onClick={() => cancelOrder()}>

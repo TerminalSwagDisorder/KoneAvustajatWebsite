@@ -25,6 +25,7 @@ const { RateLimiterRedis, RateLimiterMemory } = require("rate-limiter-flexible")
 const Redis = require("ioredis");
 const { Client } = require("@opensearch-project/opensearch");
 const { RedisStore } = require("connect-redis");
+const { pipeline } = require("node:stream/promises");
 
 
 // User authentication exports
@@ -3608,7 +3609,7 @@ const generateReceiptId = (customerID) => {
 };
 
 
-const generateReceipt = async (result, customer, items, calculatedPrice, paymentIntent) => {
+const generateReceipt = async (result, customer, items, calculatedPrice) => {
 	const fonts = {
 		Roboto: {
 			normal: path.resolve(__dirname, "../fonts/Roboto/Roboto-Regular.ttf"), // Point to the actual TTF file
@@ -3689,9 +3690,20 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 	}
 
 	// Payment status
-	const paymentMethod = paymentIntent?.paymentMethod === "card" ? "Kortti" : paymentIntent?.paymentMethod === "cash" ? "Käteinen" : "Ei maksutapaa";
-	const paidStatus = paymentIntent?.status === "succeeded" ? "Kyllä" : "Ei";
-	const paidDate = (paymentIntent?.status === "succeeded" && result.PaymentDate) ? (result.PaymentDate.toLocaleDateString() || "Ei päivämäärää") : "Ei päivämäärää";
+	const isPaid = result.PaymentStatus === "paid";
+	const paymentFailed = result.PaymentStatus === "failed";
+	const paymentMethod = result.PaymentMethod === "card" ? "Kortti" : result.PaymentMethod === "cash" ? "Käteinen" : "Ei maksutapaa";
+	const paidStatus = isPaid ? "Kyllä" : "Ei";
+	const paidDate = isPaid && result.PaymentDate
+		? new Date(result.PaymentDate).toLocaleDateString("fi-FI")
+		: "Ei päivämäärää";
+	const paymentStatus = {
+		paid: "Maksettu",
+		unpaid: "Maksamatta",
+		failed: "Epäonnistunut",
+		verifying: "Tarkistettavana",
+		canceled: "Peruutettu"
+	}[result.PaymentStatus] || "Maksamatta";
 
 	// docDefinition for PDFMake
 	const docDefinition = {
@@ -3756,10 +3768,20 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 				style: "rightAlign"
 			},
 			{
-				//text: [{ text: "Maksettu: ", bold: true }, `Ei`, { text: "\nMaksutapa: ", bold: true }, "", { text: "\nMaksupäivämäärä: ", bold: true }, ``],
-				text: [{ text: "Maksettu: ", bold: true }, `${paidStatus}`, { text: "\nMaksutapa: ", bold: true }, paymentMethod, { text: "\nMaksupäivämäärä: ", bold: true }, `${paidDate}\n`],
+				text: [
+					{ text: "Maksettu: ", bold: true }, paidStatus,
+					{ text: "\nMaksun tila: ", bold: true }, paymentStatus,
+					{ text: "\nMaksutapa: ", bold: true }, paymentMethod,
+					{ text: "\nMaksupäivämäärä: ", bold: true }, `${paidDate}\n`
+				],
 				style: "rightAlign"
 			},
+			...(paymentFailed ? [{
+				text: "Maksu epäonnistui. Tilausta ei ole maksettu. Voit yrittää maksua uudelleen profiilisi tilausten kautta.",
+				bold: true,
+				color: "#b00020",
+				margin: [0, 10, 0, 10]
+			}] : []),
 			{ text: "Takuuehdot:", style: "subheader", pageBreak: "before" },
 			{ text: "Myönnämme:", style: "listHeader" },
 			{
@@ -3776,7 +3798,9 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 					"Joillakin uusilla tuotteilla on lisäksi valmistajan oma takuu, joka hoidetaan suoraan valmistajan tai maahantuojan kautta. Emme vastaa valmistajan takuun ehdoista tai päätöksistä, mutta voimme tarvittaessa auttaa takuuprosessin käynnistämisessä. ",
 					"Takuu kattaa valmistusvirheet ja normaalin käytön aiheuttamat viat. ",
 					"Takuu ei kata fyysisiä vaurioita tai virheellisesti asennettujen osien aiheuttamia ongelmia.\n\n",
-					"Tämä kuitti toimii virallisena todisteena ostosta. Takuu- ja tukipalvelut ovat voimassa vain esittämällä tämän kuitin.\n\n"
+					isPaid
+					? "Tämä kuitti toimii virallisena todisteena ostosta. Takuu- ja tukipalvelut ovat voimassa vain esittämällä tämän kuitin.\n\n"
+					: "Tämä asiakirja vahvistaa tilauksen, mutta ei ole tosite suoritetusta maksusta.\n\n"
 				]
 			},
 			{ text: "Takuu ei kata:", style: "listHeader" },
@@ -3969,11 +3993,61 @@ const generateReceipt = async (result, customer, items, calculatedPrice, payment
 	};
 
 	// Create PDFKit document
-	const pdfDoc = printer.createPdfKitDocument(docDefinition);
-	pdfDoc.pipe(fs.createWriteStream(receiptPath));
-	pdfDoc.end();
+	await fs.promises.mkdir(path.dirname(receiptPath), { recursive: true });
+	const temporaryPath = `${receiptPath}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+
+	try {
+		const pdfDoc = printer.createPdfKitDocument(docDefinition);
+		const writing = pipeline(pdfDoc, fs.createWriteStream(temporaryPath));
+		pdfDoc.end();
+		await writing;
+		await fs.promises.rename(temporaryPath, receiptPath);
+	} catch (error) {
+		await fs.promises.rm(temporaryPath, { force: true }).catch(() => {});
+		throw error;
+	}
 
 	return receiptPath;
+};
+
+const generateOrderReceipt = async (orderId) => {
+	const connection = await promisePool.getConnection();
+
+	try {
+		await connection.beginTransaction();
+
+		// Serialize receipt generation and read the latest stored payment status.
+		const [[order]] = await connection.query(
+			"SELECT * FROM orders WHERE OrderID = ? FOR UPDATE",
+			[orderId]
+		);
+		if (!order) throw new Error("Order not found");
+
+		const [[customer]] = await connection.query(
+			`SELECT c.CustomerID, c.UserID, u.Name, u.Email
+			FROM customers c
+			INNER JOIN users u ON u.UserID = c.UserID
+			WHERE c.CustomerID = ?`,
+			[order.CustomerID]
+		);
+		if (!customer) throw new Error("Customer not found");
+
+		const [receiptOrder] = await attachOrderDetails([order], connection);
+		const receiptPath = await generateReceipt(
+			receiptOrder,
+			customer,
+			receiptOrder.Items,
+			receiptOrder.TotalPrice
+		);
+
+		await connection.commit();
+		return { receiptPath, PaymentStatus: receiptOrder.PaymentStatus };
+	} catch (error) {
+		await connection.rollback();
+		throw error;
+	} finally {
+		connection.release();
+	}
 };
 
 // Stripe payment
@@ -4588,20 +4662,40 @@ const parseJson = (data) => {
 
 // Webhook needs to be before the express json setting
 app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async (req, res) => {
-    const sig = req.headers["stripe-signature"];
-    let event;
+	const sig = req.headers["stripe-signature"];
+	let event;
 
-    try {
-        event = stripe.webhooks.constructEvent(req.body, sig, stripeWebhookSecret);
-    } catch (err) {
-        console.error("Webhook signature verification failed:", err.message);
-        return res.status(400).send(`Webhook Error: ${err.message}`);
-    }
+	try {
+		event = stripe.webhooks.constructEvent(req.body, sig, stripeWebhookSecret);
+	} catch (error) {
+		console.error("Webhook signature verification failed:", error.message);
+		return res.status(400).send("Invalid webhook signature");
+	}
 
-    switch (event.type) {
-        case "payment_intent.succeeded":
-            const paymentIntent = event.data.object;
+	if (!["payment_intent.succeeded", "payment_intent.payment_failed"].includes(event.type)) {
+		return res.status(200).send("Webhook received");
+	}
 
+	try {
+		// An older failure event may arrive after a successful retry.
+		const paymentIntent = await stripe.paymentIntents.retrieve(event.data.object.id);
+		const isPaid = paymentIntent.status === "succeeded";
+		const paymentFailed = event.type === "payment_intent.payment_failed"
+			&& ["requires_payment_method", "canceled"].includes(paymentIntent.status);
+
+		if (!isPaid && !paymentFailed) {
+			return res.status(200).send("Payment is not final");
+		}
+
+		if (isPaid && paymentIntent.amount_received !== paymentIntent.amount) {
+			throw new Error("Received payment amount does not match the payment intent");
+		}
+
+		const paymentFilter = `PaymentProvider = 'stripe' AND TransactionID = ?
+			AND LOWER(Currency) = ? AND ROUND(TotalPrice * 100) = ?`;
+		const paymentValues = [paymentIntent.id, paymentIntent.currency, paymentIntent.amount];
+
+		if (isPaid) {
 			await promisePool.query(
 				`UPDATE orders SET
 					Status = CASE
@@ -4611,34 +4705,33 @@ app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async
 					END,
 					PaymentStatus = 'paid',
 					PaymentDate = COALESCE(PaymentDate, NOW())
-				WHERE TransactionID = ? AND LOWER(Currency) = ?
-					AND ROUND(TotalPrice * 100) = ?`,
-				[paymentIntent.id, paymentIntent.currency, paymentIntent.amount_received]
+				WHERE ${paymentFilter}`,
+				paymentValues
 			);
-
-            console.log(`Payment succeeded for TransactionID: ${paymentIntent.id}`);
-            break;
-
-        case "payment_intent.payment_failed":
-            const failedIntent = event.data.object;
-
+		} else {
 			await promisePool.query(
-				`UPDATE orders SET PaymentStatus = ?, Status = ?
-				WHERE TransactionID = ?
+				`UPDATE orders SET PaymentStatus = 'failed', Status = 'verifying', PaymentDate = NULL
+				WHERE ${paymentFilter}
 					AND COALESCE(PaymentStatus, '') <> 'paid'
 					AND COALESCE(Status, '') NOT IN ('completed', 'canceled')`,
-				["failed", "verifying", failedIntent.id]
+				paymentValues
 			);
+		}
 
-            console.log(`Payment failed for TransactionID: ${failedIntent.id}`);
-            break;
+		// Also regenerate on repeat deliveries, including a retry after a PDF error.
+		const [orders] = await promisePool.query(
+			`SELECT OrderID FROM orders WHERE ${paymentFilter}`,
+			paymentValues
+		);
+		for (const order of orders) {
+			await generateOrderReceipt(order.OrderID);
+		}
 
-        default:
-            console.log(`Unhandled event type: ${event.type}`);
-    }
-
-    // Acknowledge receipt of the event
-    res.status(200).send("Webhook received");
+		return res.status(200).send("Webhook received");
+	} catch (error) {
+		console.error("Stripe webhook processing failed:", error);
+		return res.status(500).send("Webhook processing failed");
+	}
 });
 
 app.use(express.json());
@@ -6387,35 +6480,48 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 
 			paymentIntent = await stripe.paymentIntents.retrieve(order.TransactionID);
 
-			if (paymentIntent.status !== "succeeded") {
-				return res.status(400).json({
-					message: "Payment was not successful"
+			const isPaid = paymentIntent.status === "succeeded";
+			const paymentFailed = ["requires_payment_method", "canceled"].includes(paymentIntent.status)
+				&& Boolean(paymentIntent.last_payment_error);
+
+			if (!isPaid && !paymentFailed) {
+				return res.status(409).json({
+					message: "Payment has not completed or failed. Check the payment details and try again."
 				});
 			}
 
 			if (
 				!paymentMatchesOrder(paymentIntent, order) ||
-				paymentIntent.amount_received !== paymentIntent.amount
+				(isPaid && paymentIntent.amount_received !== paymentIntent.amount)
 			) {
 				return res.status(400).json({
 					message: "Payment amount or currency does not match the order"
 				});
 			}
 
-			[result] = await promisePool.query(
-				`UPDATE orders SET
-				Status = CASE
-					WHEN PaymentStatus = 'paid' OR Status IN ('completed', 'canceled')
-						THEN Status
-					ELSE 'processing'
-				END,
-				PaymentStatus = 'paid',
-				PaymentDate = COALESCE(PaymentDate, NOW())
-			WHERE OrderID = ? AND CustomerID = ? AND TransactionID = ? AND TotalPrice = ? AND Currency = ?`,
-				[order.OrderID, order.CustomerID, order.TransactionID, order.TotalPrice, order.Currency]
-			);
+			if (isPaid) {
+				[result] = await promisePool.query(
+					`UPDATE orders SET
+						Status = CASE
+							WHEN PaymentStatus = 'paid' OR Status IN ('completed', 'canceled')
+								THEN Status
+							ELSE 'processing'
+						END,
+						PaymentStatus = 'paid',
+						PaymentDate = COALESCE(PaymentDate, NOW())
+					WHERE OrderID = ? AND CustomerID = ? AND TransactionID = ? AND TotalPrice = ? AND Currency = ?`,
+					[order.OrderID, order.CustomerID, order.TransactionID, order.TotalPrice, order.Currency]
+				);
+			} else {
+				[result] = await promisePool.query(
+					`UPDATE orders SET PaymentStatus = 'failed', Status = 'verifying', PaymentDate = NULL
+					WHERE OrderID = ? AND CustomerID = ? AND TransactionID = ? AND TotalPrice = ? AND Currency = ?
+						AND COALESCE(PaymentStatus, '') <> 'paid'
+						AND COALESCE(Status, '') NOT IN ('completed', 'canceled')`,
+					[order.OrderID, order.CustomerID, order.TransactionID, order.TotalPrice, order.Currency]
+				);
+			}
 
-			paymentIntent.paymentMethod = "card";
 		} else {
 			if (TransactionID || order.PaymentStatus === "paid") {
 				return res.status(400).json({
@@ -6433,10 +6539,6 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 				[order.OrderID, order.CustomerID]
 			);
 
-			paymentIntent = {
-				status: null,
-				paymentMethod: "unpaid"
-			};
 		}
 
 		if (result.affectedRows === 0) {
@@ -6445,42 +6547,15 @@ app.patch("/api/orders/update/:id/verify", authenticateSession, idValidator, aut
 			});
 		}
 
-		const [[updatedOrder]] = await promisePool.query(
-			"SELECT * FROM orders WHERE OrderID = ? AND CustomerID = ?",
-			[order.OrderID, order.CustomerID]
-		);
-
-		const [[customer]] = await promisePool.query(
-			`SELECT c.CustomerID, c.UserID, u.Name, u.Email
-			FROM customers c
-			INNER JOIN users u ON u.UserID = c.UserID
-			WHERE c.CustomerID = ? AND c.UserID = ?`,
-			[order.CustomerID, req.user.UserID]
-		);
-
-		if (!updatedOrder || !customer) {
-			return res.status(404).json({
-				message: "Order or customer not found"
-			});
-		}
-
-		const [receiptOrder] = await attachOrderDetails([updatedOrder]);
-
-		const receipt = await generateReceipt(
-			receiptOrder,
-			customer,
-			receiptOrder.Items,
-			receiptOrder.TotalPrice,
-			paymentIntent
-		);
-
-		if (!receipt) {
-			console.warn("Failed to generate receipt");
-		}
+		const receipt = await generateOrderReceipt(order.OrderID);
 
 		return res.status(200).json({
-			message: `Order ${order.OrderID} verified successfully`
+			message: receipt.PaymentStatus === "failed"
+				? "Your order is saved, but payment failed. You can retry payment and download the receipt from your profile."
+				: `Order ${order.OrderID} verified successfully`,
+			PaymentStatus: receipt.PaymentStatus
 		});
+
 	} catch (error) {
 		const [status, message] = handleServerError(error);
 		return res.status(status).json({ message: message });

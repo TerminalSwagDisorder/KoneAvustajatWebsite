@@ -4,7 +4,7 @@ import { usePayment } from "../utils/Contexts";
 import { Form, Button, CloseButton } from "react-bootstrap";
 import { useError } from "../utils/Contexts";
 
-const PaymentForm = ({ onPaymentSuccess, onCancel }) => {
+const PaymentForm = ({ onPaymentSuccess, onPaymentFailure, onCancel }) => {
 	const { displayError } = useError();
     const { clientSecret, setClientSecret } = usePayment();
 	const stripe = useStripe();
@@ -28,12 +28,22 @@ const PaymentForm = ({ onPaymentSuccess, onCancel }) => {
 			});
 
 			if (confirmError) {
-				throw confirmError;
+				if (confirmError.type === "validation_error" || !onPaymentFailure) {
+					throw confirmError;
+				}
+
+				const intent = confirmError.payment_intent || (await stripe.retrievePaymentIntent(clientSecret)).paymentIntent;
+
+				if (!intent?.id) throw confirmError;
+
+				// The server checks whether this payment actually failed or succeeded.
+				await onPaymentFailure(intent.id, confirmError.message);
+				return;
 			}
 
 			if (paymentIntent && paymentIntent.status === "succeeded") {
 				const transactionId = paymentIntent.id;
-				onPaymentSuccess(transactionId);
+				await onPaymentSuccess(transactionId);
 			}
 
 		} catch (error) {

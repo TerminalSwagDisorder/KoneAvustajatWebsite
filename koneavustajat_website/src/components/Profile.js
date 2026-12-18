@@ -487,7 +487,8 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 					{showPaymentForm && clientSecret && (
 						<PaymentForm
 							clientSecret={clientSecret}
-							onPaymentSuccess={handlePaymentSuccess}
+							onPaymentSuccess={handlePaymentResult}
+							onPaymentFailure={handlePaymentResult}
 							onCancel={cancelPayment}
 						/>
 					)}
@@ -736,16 +737,29 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 		}
 	};
 
-	const handlePaymentSuccess = async (transactionId) => {
-		console.log("transactionId:", transactionId);
-		const verifyPayment = await updateDynamicData({ TransactionID: transactionId }, `orders/update/${currentOrder[0].OrderID}/verify`, null);
-		if (verifyPayment) {
-			displayError("Payment Succeeded!", "success");
+	const handlePaymentResult = async (transactionId, stripeMessage = "") => {
+		try {
+			const result = await updateDynamicData(
+				{ TransactionID: transactionId },
+				`orders/update/${currentOrder[0].OrderID}/verify`
+			);
+
+			if (!["paid", "failed"].includes(result?.PaymentStatus)) {
+				throw new Error("Could not confirm the order's payment status.");
+			}
+
 			await fetchOrders();
 			closeForm();
 			setShowPaymentForm(false);
-		} else {
-			displayError("Payment failed");
+			setClientSecret(null);
+
+			const failed = result.PaymentStatus === "failed";
+			displayError(
+				failed && stripeMessage ? `${stripeMessage} ${result.message}` : result.message,
+				failed ? "error" : "success"
+			);
+		} catch (error) {
+			displayError(error);
 		}
 	};
 
