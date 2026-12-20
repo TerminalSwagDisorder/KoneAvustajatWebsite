@@ -378,7 +378,7 @@ const getPublicUser = (user) => ({
 	ProfileImage: user.ProfileImage,
 	RoleID: user.RoleID,
 	Email: user.Email,
-	Activated: user.Activated,
+	StatusID: user.StatusID,
 	isAdmin: user.RoleID === 4
 });
 
@@ -399,7 +399,7 @@ const getSessionUser = async (req, res) => {
 		[userId]
 	);
 
-	if (!user || user.Activated !== 1 ||
+	if (!user || user.StatusID !== 1 ||
 		!Number.isInteger(req.session.sessionVersion) ||
 		req.session.sessionVersion !== user.SessionVersion) {
 		await resetRequestSession(req, res);
@@ -814,7 +814,7 @@ const userFieldsSchema = Joi.string()
 	.valid("Name", "Email", "Password", "currentPassword", "Gender", "ProfileImage");
 
 const adminUserFieldsSchema = Joi.string()
-	.valid("Name", "Email", "Password", "Gender", "ProfileImage", "RoleID", "UserUD", "Activated", "Department");
+	.valid("Name", "Email", "Password", "Gender", "ProfileImage", "RoleID", "UserUD", "StatusID", "Department");
 
 const loginSchema = Joi.object({
 	Email: Joi.string().trim()
@@ -915,10 +915,7 @@ const userSearchSchema = Joi.object({
 	RoleID: Joi.number().integer().valid(1, 2, 3, 4).optional(),
 	Email: Joi.string().trim().optional(),
 	Password: Joi.string().trim().optional(),
-	Activated: Joi.alternatives().try(
-		Joi.boolean(),
-		Joi.number().valid(0, 1)
-	).optional(),
+	StatusID: Joi.number().integer().valid(1, 2, 3, 4, 5).optional(),
 	strict: Joi.boolean().optional(),
 	inverted: Joi.boolean().optional(),
 	orderBy: Joi.array().items(Joi.object().optional()).optional(),
@@ -1024,10 +1021,8 @@ const adminUserUpdateSchema = Joi.object({
 		"number.min": "UserID must be at least 1 character and cannot exceed 1 characters",
 		"number.max": "UserID must be at least 1 character and cannot exceed 1 characters",
 	}),
-	Activated: Joi.alternatives().try(
-		Joi.boolean(),
-		Joi.number().valid(0, 1)
-	).optional(),
+	StatusID: Joi.number().integer().valid(1, 4).optional(),
+	// StatusID: Joi.number().integer().valid(1, 2, 3, 4, 5).optional(),
 });
 
 const inventorySchema = Joi.object({
@@ -1384,7 +1379,7 @@ const searchSanitization = (key, value, term) => {
 			"RoleID",
 			"Email",
 			"Password",
-			"Activated",
+			"StatusID",
 		],
 		orders: [
 			"OrderID",
@@ -5214,17 +5209,17 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 		let activationToken;
 
 		if (user) {
-			if (!await bcrypt.compare(Password, user?.Password)) {
+			if (!user.Password || !await bcrypt.compare(Password, user.Password)) {
 				return res.status(401).json({ message: message });
 			}
 			activationToken = await withUserTransaction(user.UserID, async (connection, currentUser) => {
-				if (currentUser.Email !== user.Email) {
+				if (currentUser.Email !== user.Email || currentUser.Password !== user.Password) {
 					throw tokenError("Account details changed. Please try again.");
 				}
 
 				user = currentUser;
 
-				if (user.Activated !== 0 || !user.Password) return null;
+				if (user.StatusID !== 2 || !user.Password) return null;
 
 				return resetActivationAttempt(connection, user.UserID, true);
 			});
@@ -5236,8 +5231,8 @@ app.post("/api/users/signup", rateLimitRoute(criticalRateLimiter), unloggedOnly,
 				await connection.beginTransaction();
 
 				const [result] = await connection.query(
-					"INSERT INTO users (Name, Email, Password, RoleID) VALUES (?, ?, ?, ?)",
-					[Name, Email, hashedPassword, 2]
+					"INSERT INTO users (Name, Email, Password, RoleID, StatusID) VALUES (?, ?, ?, ?, ?)",
+					[Name, Email, hashedPassword, 2, 2]
 				);
 
 				user = { UserID: result.insertId, Name, Email };
@@ -5276,12 +5271,12 @@ app.patch("/api/users/activate", rateLimitRoute(criticalRateLimiter), unloggedOn
 	console.log("API user activation accessed");
 	try {
 		await consumeToken(req.query.activationToken, TOKEN_TYPES.activation, async (connection, user) => {
-			if (!user.Password) {
-				throw tokenError("Complete the invitation first");
+			if (user.StatusID !== 2 || !user.Password) {
+				throw tokenError("This account cannot be activated with an activation link");
 			}
 
 			await connection.query(
-				"UPDATE users SET Activated = 1 WHERE UserID = ?",
+				"UPDATE users SET StatusID = 1 WHERE UserID = ?",
 				[user.UserID]
 			);
 		});
@@ -5305,12 +5300,12 @@ app.patch("/api/users/invite", rateLimitRoute(criticalRateLimiter), unloggedOnly
 		const hashedPassword = await bcrypt.hash(Password, 10);
 
 		const { user, randomToken } = await consumeToken(inviteToken, TOKEN_TYPES.admin_added_user, async (connection, user) => {
-			if (user.Password || user.Activated !== 0) {
+			if (user.Password || user.StatusID !== 5) {
 				throw tokenError("This invitation is no longer applicable");
 			}
 
 			await connection.query(
-				"UPDATE users SET Password = ? WHERE UserID = ?",
+				"UPDATE users SET Password = ?, StatusID = 2 WHERE UserID = ?",
 				[hashedPassword, user.UserID]
 			);
 
@@ -5357,7 +5352,7 @@ app.post("/api/users/forgotpassword", rateLimitRoute(criticalRateLimiter), unlog
 				throw tokenError("Account details changed; please try again");
 			}
 
-			if (!currentUser.Password) return null;
+			if (!currentUser.Password || ![1, 2].includes(currentUser.StatusID)) return null;
 
 			return createToken(connection, currentUser.UserID, TOKEN_TYPES.password_reset);
 		});
@@ -5422,8 +5417,8 @@ app.post("/api/users/resetpassword", rateLimitRoute(criticalRateLimiter), unlogg
 		const hashedPassword = await bcrypt.hash(Password, 10);
 
 		const user = await consumeToken(passwordResetToken, TOKEN_TYPES.password_reset, async (connection, user) => {
-			if (!user.Password) {
-				throw tokenError("Complete the invitation first");
+			if (!user.Password || ![1, 2].includes(currentUser.StatusID)) {
+				throw tokenError("Password reset is not available for this account currently");
 			}
 
 			await connection.query(
@@ -5502,23 +5497,21 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 		let activationToken;
 		const sessionUser = await withUserTransaction(user.UserID, async (connection, currentUser) => {
 			if (currentUser.Password !== user.Password || currentUser.Email !== user.Email ||
-				currentUser.Activated !== user.Activated || currentUser.SessionVersion !== user.SessionVersion) {
+				currentUser.StatusID !== user.StatusID || currentUser.SessionVersion !== user.SessionVersion) {
 				throw tokenError("Account details changed. Please sign in again.");
 			}
 
-			if (currentUser.Activated === 0) {
+			if (currentUser.StatusID === 2) {
 				activationToken = await resetActivationAttempt(connection, currentUser.UserID);
-			} else if (currentUser.Activated === 1) {
+			} else if (currentUser.StatusID === 1) {
 				await revokeTokens(connection, currentUser.UserID, TOKEN_TYPES.activation);
 				await revokeTokens(connection, currentUser.UserID, TOKEN_TYPES.admin_added_user);
-			} else {
-				throw tokenError("Account unavailable");
 			}
 
 			return currentUser;
 		});
 
-		if (sessionUser.Activated === 0) {
+		if (sessionUser.StatusID === 2) {
 			let message = "Account is not activated. Check your email or retry signup after one minute to request another link.";
 
 			if (activationToken) {
@@ -5534,6 +5527,18 @@ app.post("/api/users/login", rateLimitRoute(loginRateLimiter), unloggedOnly, for
 			return res.status(403).json({ message });
 		}
 
+		if (sessionUser.StatusID !== 1) {
+			const statusMessages = {
+				3: "This account has been deactivated.",
+				4: "This account has been banned.",
+				5: "Complete your invitation before signing in."
+			};
+
+			return res.status(403).json({
+				message: statusMessages[sessionUser.StatusID] || "Account unavailable"
+			});
+		}
+		
 		await clearRateLimit(req, loginFailsRateLimiter);
 
 		await new Promise((resolve, reject) => {
@@ -5773,7 +5778,7 @@ app.patch("/api/profile", rateLimitRoute(dataManipulationRateLimiter), authentic
 		const loggedOut = Boolean(hashedPassword) || (jsonFormFields.Email !== undefined && jsonFormFields.Email !== req.user.Email);
 
 		const result = await withUserTransaction(userId, async (connection, user) => {
-			if (user.Activated !== 1 ||
+			if (user.StatusID !== 1 ||
 				user.Password !== req.user.Password ||
 				user.SessionVersion !== req.session.sessionVersion) {
 				throw tokenError("Account details changed; please sign in again");
@@ -6567,7 +6572,7 @@ app.get("/api/users/customers", authenticateAdmin, routePagination, async (req, 
 	console.log("API inventory accessed");
 
 	const { items, offset } = req.pagination;
-	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
+	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.StatusID, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
 	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID AND a.AddressTypeID IN (1, 2) LEFT JOIN orders o ON c.CustomerID = o.CustomerID LIMIT ? OFFSET ?`;	
 
 	try {
@@ -6798,7 +6803,7 @@ app.get("/api/users/customers/:id", authenticateAdmin, idValidator, async (req, 
 	console.log("API search customer by id accessed");
 
 	const id = req.validatedId;
-	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.Activated, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
+	const sql = `SELECT c.CustomerID AS CustomerID, c.*, u.Name, u.Gender, u.ProfileImage, u.RoleID, u.Email, u.StatusID, a.AddressID, a.AddressTypeID, a.Street, a.City, a.State, a.PostalCode, a.Country, o.OrderID, o.OrderTypeID, o.ReceiptID ,o.OrderDate, o.Status, o.TotalPrice, o.PaymentMethod, o.PaymentStatus 
 	FROM customers c LEFT JOIN users u ON c.UserID = u.UserID LEFT JOIN addresses a ON c.CustomerID = a.CustomerID AND a.AddressTypeID IN (1, 2) LEFT JOIN orders o ON c.CustomerID = o.CustomerID WHERE c.CustomerID = ?`;
 
 	try {
@@ -7288,8 +7293,8 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 			return res.status(409).json({ message: "One or more fields already in use" });
 		}
 
-		const insertSql = "INSERT INTO users (Name, Email, RoleID) VALUES (?, ?, ?)";
-		const [result] = await promisePool.query(insertSql, [Name, Email, RoleID]); // 2 = Customer
+		const insertSql = "INSERT INTO users (Name, Email, RoleID, StatusID) VALUES (?, ?, ?, ?)";
+		const [result] = await promisePool.query(insertSql, [Name, Email, RoleID, 5]); // 2 = Customer
 
 		if (RoleID === 2) {
 			insertUserRole = "INSERT INTO customers (UserID) VALUES (?)";
@@ -7300,7 +7305,7 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 		}
 		
 		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
-			if (currentUser.Email !== Email) {
+			if (currentUser.Email !== Email, currentUser.Password || currentUser.StatusID !== 5) {
 				throw tokenError("Account details changed, please try again");
 			}
 
@@ -7366,10 +7371,6 @@ app.get("/api/admin/users", authenticateAdmin, routePagination, routeOrderBy, ta
 
 	let searchQuery = " WHERE 1=1";
 
-	if (searchTerms.Activated && typeof searchTerms.Activated === "boolean") {
-		searchTerms.Activated = searchTerms.Activated === true ? "1" : "0";
-	}
-
 	if (searchTerms.inverted) {
 		notOperator = searchTerms.strict === true ? "!" : "NOT ";
 	}
@@ -7405,7 +7406,7 @@ app.get("/api/admin/users", authenticateAdmin, routePagination, routeOrderBy, ta
 		u.ProfileImage,
 		u.RoleID,
 		u.Email,
-		u.Activated,
+		u.StatusID,
 		JSON_ARRAY(
 			GROUP_CONCAT(
 				JSON_OBJECT(
@@ -7488,7 +7489,7 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		}
 		const oldProfileImage = oldUser.ProfileImage;
 		
-		const allowedFields = ["Name", "Email", "Gender", "ProfileImage", "RoleID", "Activated"]; 
+		const allowedFields = ["Name", "Email", "Gender", "ProfileImage", "RoleID", "StatusID"]; 
 
 		if (ProfileImage) {
 			if (oldProfileImage && oldProfileImage !== null && oldProfileImage !== "default-profile.png") {
@@ -7533,14 +7534,20 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		updateQuery += " WHERE UserID = ?";
 		queryParams.push(userId);
 
-		if (Number(jsonFormFields.Activated) === 1 && !oldUser.Password) {
-			throw tokenError("The user must complete their invitation before activation");
-		}
-
 		const { result, sessionsRevoked } = await withUserTransaction(userId, async (connection, user) => {
+			const newStatus = jsonFormFields.StatusID;
+			
+			if ([1, 2].includes(newStatus) && !user.Password) {
+				throw tokenError("The user must complete their invitation before activation");
+			}
+			
+			if (newStatus === 5 && user.Password) {
+				throw tokenError("Invitation status is only available before a password has been set");
+			}
+			
 			const sessionsRevoked =
-				(jsonFormFields.Activated !== undefined &&
-					Number(jsonFormFields.Activated) !== user.Activated) ||
+				(jsonFormFields.StatusID !== undefined &&
+					Number(jsonFormFields.StatusID) !== user.StatusID) ||
 				(jsonFormFields.Email !== undefined &&
 					jsonFormFields.Email !== user.Email) ||
 				(jsonFormFields.RoleID !== undefined &&
@@ -7583,9 +7590,8 @@ app.post("/api/admin/users/tokens/:id", rateLimitRoute(adminDataManipulationRate
 	try {
 		const result = await withUserTransaction(userId, async (connection, user) => {
 			if (Action === "reissue") {
-				if (user.Activated !== 0 ||
-					(TokenType === "activation" && !user.Password) ||
-					(TokenType === "admin_added_user" && user.Password)) {
+				if ((TokenType === "activation" && (user.StatusID !== 2 || !user.Password)) ||
+					(TokenType === "admin_added_user" && (user.StatusID !== 5 || user.Password))) {
 					throw tokenError("This account cannot receive that type of registration link");
 				}
 

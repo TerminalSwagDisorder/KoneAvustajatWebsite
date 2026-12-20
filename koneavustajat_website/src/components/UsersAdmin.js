@@ -49,6 +49,14 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		4: renderContent("usersadmin.option.admin", "Admin")
 	};
 
+	const statusMap = {
+		1: renderContent("usersadmin.status.active", "Active"),
+		2: renderContent("usersadmin.status.pending_activation", "Pending activation"),
+		3: renderContent("usersadmin.status.deactivated", "Deactivated"),
+		4: renderContent("usersadmin.status.banned", "Banned"),
+		5: renderContent("usersadmin.status.pending_admin_approval", "Pending admin approval (invitation)")
+	};
+
 	// Function to fetch data and set users state
 	const fetchData = async () => {
 		try {
@@ -124,8 +132,10 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 				success = await postDynamicData(formFields, "admin/users/add", null);
 				successMessage = "Successfully added new user, they should be getting an email soon!";
 			} else if (currentOperation === "activation") {
-				success = await updateDynamicData({Activated: (selectedUser.Activated ? 0 : 1)}, "admin/users/update", null, selectedUser.UserID);
-				successMessage = `Successfully ${selectedUser.Activated ? "activated" : "deactivated"} user ${selectedUser.UserID}!`;
+				const StatusID = Number(formFields.StatusID) !== 1 ? 1 : 4;
+				
+				success = await updateDynamicData({ StatusID }, "admin/users/update", null, selectedUser.UserID);
+				successMessage = `Successfully ${StatusID === 1 ? "activated" : "banned"} user ${selectedUser.UserID}!`;
 			} else if (currentOperation === "delete") {
 				//success = await deleteDynamicData("admin/users", null, selectedUser.UserID);
 			} else {
@@ -148,7 +158,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 	};
 
 	const handleSelectUser = (user, operation) => {
-		setFormFields({});
+		setFormFields(operation === "activation" ? { StatusID: user.StatusID } : {});
 		setCurrentOperation(operation);
 		setSelectedUser(user);
 		window.scrollTo(0, 180);
@@ -372,7 +382,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 							<td> {user.UserID}</td>
 							<td> {user.Email}</td>
 							<td> {roleMap[user.RoleID]}</td>
-							<td> {user.Activated === 1 ? "Activated" : "Unactivated"}</td>
+							<td> {statusMap[user.StatusID]}</td>
 							<td>
 								{renderAdminButtons(user)}
 								<Button className="user-select-button" onClick={() => handleSelectUser(user, "view")}>
@@ -408,7 +418,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 			return (
 				<>
 					<Button className="user-select-button" onClick={() => handleSelectUser(user, "activation")}>
-						{user.Activated === 1 ? "Deactivate" : "Activate"} User
+						{user.StatusID === 1 ? "Ban" : "Activate"} User
 					</Button>
 					<Button className="user-select-button" onClick={() => handleSelectUser(user, "modify")}>
 						{renderContent("usersadmin.button.modify_user", "Modify user")}
@@ -438,6 +448,8 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 										<a href={selectedUser[key]} target="_blank" rel="noopener noreferrer">
 											{selectedUser[key]}
 										</a>
+									) : key === "StatusID" ? (
+										statusMap[selectedUser[key]]
 									) : key === "RoleID" ? (
 										roleMap[selectedUser[key]]
 									) : typeof selectedUser[key] === "boolean" ? (
@@ -483,7 +495,8 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 	};
 
 	const renderConfirmation = () => {
-		if (currentUser && currentUser.RoleID === 4 && selectedUser && currentOperation === "activation") {
+		if (!currentUser || currentUser.RoleID !== 4 || !selectedUser || currentOperation !== "activation") return null;
+
 			return (
 				<div id="partform" className="partform d-flex justify-content-center align-items-center">
 					<Form onSubmit={handleSubmit} className="adminForm border rounded shadow p-4 bg-opaque">
@@ -492,9 +505,13 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 						</div>
 						{currentOperation === "activation" ? (
 							<>
-							<h4 className=" mb-3">{renderContent("usersadmin.section.confirm_activation", "Are you sure you want to toggle the activation of this user?")}</h4>
+							<h4 className="mb-3">
+								{selectedUser.StatusID === 1
+									? renderContent("usersadmin.section.confirm_ban_user", "Are you sure you want to ban this user?")
+									: renderContent("usersadmin.section.confirm_activate_user", "Are you sure you want to activate this user?")}
+							</h4>
 								<ul>
-									<p><b>{renderContent("usersadmin.label.current_activation_status", "Current activation status:")}</b> {selectedUser.Activated ? "Activated" : "Unactivated"} </p>
+									<p><b>{renderContent("usersadmin.label.current_activation_status", "Current activation status:")}</b> {statusMap[selectedUser.StatusID]} </p>
 									<p><b>{renderContent("usersadmin.label.id", "ID:")}</b> {selectedUser.UserID} </p>
 									<p><b>{renderContent("usersadmin.label.email", "Email:")}</b> {selectedUser.Email} </p>
 									<p><b>{renderContent("usersadmin.label.name", "Name:")}</b> {selectedUser.Name} </p>
@@ -514,7 +531,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 					</Form>
 				</div>
 			);
-		}
 	};
 
 	const renderTokenManagement = () => {
@@ -567,7 +583,8 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 						{renderContent("usersadmin.token.revoke", "Revoke selected tokens")}
 					</Button>
 
-					{selectedUser.Activated === 0 && ["activation", "admin_added_user"].includes(tokenType) && (
+					{((selectedUser.StatusID === 2 && tokenType === "activation") ||
+						(selectedUser.StatusID === 5 && tokenType === "admin_added_user")) && (
 						<>
 							<p className="mt-3">
 								{renderContent(
@@ -798,7 +815,9 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 						{Object.keys(selectedUser).map((key, index) => (
 							<ul key={index}>
 									<b>{key}</b>:{" "}
-									{viewOnly.includes(key) && key !== "Password" ? (
+									{key === "StatusID" ? (
+										statusMap[selectedUser[key]]
+									) : viewOnly.includes(key) && key !== "Password" ? (
 										selectedUser[key]
 									)  : typeof selectedUser[key] === "boolean" ? (
 										selectedUser[key] === 1 ? "True" : "False" 
@@ -849,7 +868,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 						<th className="order-by" onClick={() => handleOrderBy("UserID")}>{renderContent("usersadmin.table.userid", "UserID")} {renderSortIcon("UserID")}</th>
 						<th className="order-by" onClick={() => handleOrderBy("Email")}>{renderContent("usersadmin.table.email", "Email")} {renderSortIcon("Email")}</th>
 						<th className="order-by" onClick={() => handleOrderBy("RoleID")}>{renderContent("usersadmin.table.role", "Role")} {renderSortIcon("RoleID")}</th>
-						<th className="order-by" onClick={() => handleOrderBy("Activated")}>{renderContent("usersadmin.table.activated", "Activated")} {renderSortIcon("Activated")}</th>
+						<th className="order-by" onClick={() => handleOrderBy("StatusID")}>{renderContent("usersadmin.table.status", "Status")} {renderSortIcon("StatusID")}</th>
 						<th>{renderContent("usersadmin.table.actions", "Actions")}</th>
 			 
 					</tr>
