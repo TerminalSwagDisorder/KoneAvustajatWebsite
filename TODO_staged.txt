@@ -18,8 +18,8 @@ Stage 2 - High priority (changes first, then additions):
 
 
 Stage 3 - Remaining work (changes first, then additions):
--Change users.Activated to statuses, check af/gps flow
--Disallow admins to change their status
+-Change users.Activated to statuses, check af/gps flow x
+-Disallow admins to change their status x
 -Centralize shared search logic and UI; preserve page-specific filters and clear obsolete search state when the search field or context changes (part search is most up-to-date, probably use that)
 -For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table, maybe use "employee" table and convention for it (may be converted to "business"), look into how to do it) (alternatively, just leave businesses out. Discuss about this, which way to go)
 -Set up custom confirmation prompts (use in eg. computerwizard/wizard)
@@ -34,11 +34,12 @@ Stage 4 - Styling
 -Mirror db styling & conventions used in AF/GPS (column types, coallitions, etc.)
 
 Stage 5 - Final touches
+-Confirm all helpers and custom tools work as intended and are up to date, both server and front
 -Clean up React warnings
 -Clean up browser warnings & errors (not console logs)
 -Remove console logs (there may be some that may stay, case-by-case)
 -In cart, remove stuff like Table + ID (eg. Cpu 126) and tidy up the expanded view
--Remove other technical text (see parts table dropdown)
+-Remove other technical text (eg. see parts table dropdown)
 -Bug hunting & fixing
 -Triple check and verify everything works as should
 -See if chatgpt can live-test it (if on plus sub)
