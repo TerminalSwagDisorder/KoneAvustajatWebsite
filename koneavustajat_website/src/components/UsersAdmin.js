@@ -132,6 +132,11 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 				success = await postDynamicData(formFields, "admin/users/add", null);
 				successMessage = "Successfully added new user, they should be getting an email soon!";
 			} else if (currentOperation === "activation") {
+				if (currentUser.UserID === selectedUser.UserID) {
+					displayError("You cannot change activation for yourself", "warning");
+					closeForm();
+					return;
+				}
 				const StatusID = Number(formFields.StatusID) !== 1 ? 1 : 4;
 				
 				success = await updateDynamicData({ StatusID }, "admin/users/update", null, selectedUser.UserID);
@@ -417,7 +422,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		if (currentUser && currentUser.RoleID === 4) {
 			return (
 				<>
-					<Button className="user-select-button" onClick={() => handleSelectUser(user, "activation")}>
+					<Button className="user-select-button" disabled={currentUser.UserID === user.UserID} onClick={() => handleSelectUser(user, "activation")}>
 						{user.StatusID === 1 ? "Ban" : "Activate"} User
 					</Button>
 					<Button className="user-select-button" onClick={() => handleSelectUser(user, "modify")}>
@@ -522,7 +527,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 								<h4 className=" mb-3">{renderContent("usersadmin.section.unsupported_operation", "Unsupported operation type")}</h4>
 							</>
 						)}
-						<Button variant="primary" type="submit">
+						<Button variant="primary" type="submit" disabled={currentUser.UserID === selectedUser.UserID}>
 							Yes
 						</Button>						
 						<Button variant="primary" style={{"background-color": "#990000"}} onClick={() => closeForm()}>

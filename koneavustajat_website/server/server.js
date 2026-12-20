@@ -5417,7 +5417,7 @@ app.post("/api/users/resetpassword", rateLimitRoute(criticalRateLimiter), unlogg
 		const hashedPassword = await bcrypt.hash(Password, 10);
 
 		const user = await consumeToken(passwordResetToken, TOKEN_TYPES.password_reset, async (connection, user) => {
-			if (!user.Password || ![1, 2].includes(currentUser.StatusID)) {
+			if (!user.Password || ![1, 2].includes(user.StatusID)) {
 				throw tokenError("Password reset is not available for this account currently");
 			}
 
@@ -7305,7 +7305,7 @@ app.post("/api/admin/users/add", rateLimitRoute(adminDataManipulationRateLimiter
 		}
 		
 		const randomToken = await withUserTransaction(result.insertId, async (connection, currentUser) => {
-			if (currentUser.Email !== Email, currentUser.Password || currentUser.StatusID !== 5) {
+			if (currentUser.Email !== Email || currentUser.Password || currentUser.StatusID !== 5) {
 				throw tokenError("Account details changed, please try again");
 			}
 
@@ -7537,6 +7537,9 @@ app.patch("/api/admin/users/update/:id", rateLimitRoute(adminDataManipulationRat
 		const { result, sessionsRevoked } = await withUserTransaction(userId, async (connection, user) => {
 			const newStatus = jsonFormFields.StatusID;
 			
+			if (newStatus && user.UserID === req.user.UserID) {
+				throw tokenError("You cannot change activation for yourself");
+			}
 			if ([1, 2].includes(newStatus) && !user.Password) {
 				throw tokenError("The user must complete their invitation before activation");
 			}
