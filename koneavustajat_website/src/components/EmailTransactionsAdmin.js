@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useLocation  } from "react-router-dom";
 import { ListGroup, Col } from "react-bootstrap";
 import {
@@ -17,59 +17,39 @@ import { FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAn
 import { useAuth, useError } from "../utils/Contexts";
 import DOMPurify from "dompurify";
 import { useRenderContent } from "../utils/ContentUtils";
+import { useSearch } from "../utils/SearchUtils";
+import SearchRenderer from "./SearchRenderer";
 
 const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updateDynamicData }) => {
 	const renderContent = useRenderContent();
 	const { displayError } = useError();
 	const { currentUser } = useAuth();
-	const { state } = useLocation();
+	const { state, key: navigationKey } = useLocation();
 
-	const [emailTransactions, setEmailTransactions] = useState([]);
 	const [selectedEmailTransaction, setSelectedEmailTransaction] = useState(null);
-	const [totalPages, setTotalPages] = useState(0);
-	const [page, setPage] = useState(1);
 	const [currentOperation, setCurrentOperation] = useState("");
 	const [formFields, setFormFields] = useState({});
-	const [searchToggle, setSearchToggle] = useState(false);
-	const [searchActive, setSearchActive] = useState(false);
-	const [searchKey, setSearchKey] = useState("EmailID");
-	const [searchTerm, setSearchTerm] = useState({});
-	const [catchState, setCatchState] = useState(state?.usersEmailTransactions || null);
 	const [orderBy, setOrderBy] = useState([]);
+	const search = useSearch({
+		type: "emails",
+		navigationKey,
+		initialSearch: state?.usersEmailTransactions
+			? { key: "ToUserID", value: state.usersEmailTransactions }
+			: null,
+		orderBy,
+		fetchDynamicData,
+		fetchSearchData,
+		fetchDataAmount
+	});
+
+	const {
+		data: emailTransactions,
+		page,
+		setPage,
+		totalPages,
+		refresh: refreshData
+	} = search;
 	
-
-	// Function to fetch data and set emailTransactions state
-	const fetchData = async () => {
-		try {
-			const data = await fetchDynamicData(page, "admin/email-transactions", null, orderBy);
-			await handlePagination();
-			setEmailTransactions(data);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
-	const fetchSearchState = async () => {
-		try {
-			const data = await fetchSearchData({ ToUserID: catchState }, "admin/email-transactions", orderBy);
-			setEmailTransactions(data);
-			setTotalPages(1);
-			setPage(1);
-			//displayError(`Found ${data.length} emailTransactions belonging to customer ${usersOrders}.`, "success");
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
-	const handlePagination = async () => {
-		try {
-			const dataCount = await fetchDataAmount("email_transactions");
-			setTotalPages(dataCount.index);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
 	const handlePageChange = (newPage) => {
 		setPage(newPage);
 	};
@@ -86,33 +66,6 @@ const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearch
 		setPage(pageNum);
 	};
 
-	useEffect(() => {
-		if (!catchState) {
-			fetchData();
-		}
-	}, []);
-
-	useEffect(() => {
-		console.log(orderBy);
-	}, [orderBy]);
-
-	useEffect(() => {
-		if (catchState) {
-			setSearchKey("ToUserID");
-			setSearchTerm({ToUserID: catchState});
-			setSearchToggle(true);
-			setSearchActive(true);
-			fetchSearchState();
-		}
-		if (!searchActive && !catchState) {
-			fetchData();
-		}
-		if (searchActive && orderBy) {
-			reFetchSearchTermData();
-		}
-	}, [page, searchActive, catchState, orderBy]);
-
-
 	const handleSelectEmailTransaction = (transaction, operation) => {
 		setFormFields({});
 		setCurrentOperation(operation);
@@ -125,83 +78,6 @@ const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearch
 		setCurrentOperation(null);
 		setSelectedEmailTransaction(null);
 		//setFormFields({});
-	};
-
-	const clearSearchTerm = async () => {
-		try {
-			setSearchActive(false);
-			if (catchState) setCatchState(null);
-			if (searchTerm) setSearchTerm({});
-			await fetchData();
-		} catch (error) {
-			displayError(error);
-		}
-	};
-	
-	const reFetchSearchTermData = async () => {
-		try {
-			const data = await fetchSearchData(searchTerm, "admin/email-transactions", orderBy);
-
-			setSearchActive(true);
-			setEmailTransactions(data);
-			setTotalPages(1);
-			setPage(1);
-		} catch (error) {
-			displayError(error);
-		}
-	};
-
-	const fetchSearchTermData = async (event) => {
-		event.preventDefault();
-		try {
-			if (!searchToggle) {
-				displayError("Search is not active!");
-				return;
-			}
-			
-			if (!searchTerm || Object.keys(searchTerm).length === 0) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-
-			const emptyCheck = Object.entries(searchTerm).every(([key, value]) => key === "inverted" || key === "strict" || value == null || String(value).trim() === "");
-			if (emptyCheck) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-			
-			const data = await fetchSearchData(searchTerm, "admin/email-transactions", orderBy);
-			
-			if (!data || data.length === 0) {
-				displayError("No data found using this search term!");
-				return;
-			}
-
-			setSearchActive(true);
-			setEmailTransactions(data);
-			setTotalPages(1);
-			setPage(1);
-			displayError(`Found ${data.length} items from the search.`, "success");
-
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
-
-	const handleSearchKey = (value) => {
-		setSearchKey(value);
-	};
-
-	const handleSearchTerm = (event) => {
-		setSearchTerm((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.type === "checkbox" ? event.target.checked : event.target.value
-		}));
-	};
-
-	const handleSearchRendering = () => {
-		setSearchToggle(searchToggle === true ? false : true);
 	};
 
 	const handleOrderBy = (column) => {
@@ -245,7 +121,7 @@ const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearch
 				displayError("No valid operation for submission");
 			}
 			if (success) {
-				await fetchData();
+				refreshData();
 				closeForm();
 			}
 		} catch (error) {
@@ -280,92 +156,6 @@ const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearch
 			}
 			setCurrentOperation("view");
 		}
-	};
-
-	const searchButton = () => {
-		return (
-			<>
-				<Button onClick={() => handleSearchRendering()}>{renderContent("emailtransactionsadmin.search.toggle", "Toggle search")}</Button>
-				<Button onClick={() => clearSearchTerm()}  disabled={Object.entries(searchTerm).length === 0}>{renderContent("emailtransactionsadmin.search.clear", "Clear search")}</Button>
-			</>
-		)
-	}
-
-	const renderSearch = () => {
-		if (searchToggle && emailTransactions) {
-			return (
-			<div className="searchForm">
-				<Form
-					className="bg-opaque"
-					onSubmit={fetchSearchTermData}
-					style={{ width: "400px" }}
-				>
-					<Dropdown>
-						<Dropdown.Toggle variant="success" id="dropdown-basic">
-							{searchKey || "Choose search type"}
-						</Dropdown.Toggle>
-
-						<Dropdown.Menu>
-							{Object.keys(emailTransactions[0] || {}).map((key) => (
-								<Dropdown.Item
-									key={key}
-									onClick={() => handleSearchKey(key)}>
-									{key}
-
-								</Dropdown.Item>
-							))}
-						</Dropdown.Menu>
-					</Dropdown>
-					{renderSearchInput(searchKey)}
-					<Button style={{ width: "40%" }} type="submit">
-						Search
-					</Button>
-					<Button style={{ width: "40%" }} onClick={() => clearSearchTerm()} disabled={!searchToggle}>
-					Clear
-					</Button>
-				</Form>
-				<br />
-			</div>
-			)
-		}
-	}
-	
-	const renderSearchInput = (key) => {
-		if (!key) return;
-		return (
-			<>
-				<Form.Group className="mb-3">
-					<Form.Label>{key}</Form.Label>
-					<Form.Control 
-					type="text" 
-					id={key}
-					name={key} 
-					value={searchTerm[key] || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("emailtransactionsadmin.label.strict_search", "Strict search")}
-						name="strict"
-						onChange={handleSearchTerm}
-						id="strict"
-						checked={Boolean(searchTerm.strict)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("emailtransactionsadmin.label.inverted_search", "Inverted search")}
-						name="inverted"
-						onChange={handleSearchTerm}
-						id="inverted"
-						checked={Boolean(searchTerm.inverted)}
-					/>
-				</Form.Group>
-			</>
-		);
 	};
 
 	const renderPagination = () => {
@@ -555,8 +345,7 @@ const EmailTransactionsAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearch
 		<div>
 				
 			{renderBasedOnEmailTransaction()}
-			{searchButton()}
-			{renderSearch()}
+			<SearchRenderer search={search} />
 			{renderPagination()}
 			<h1>{renderContent("emailtransactionsadmin.title.manage", "Manage Transactions")}</h1>
 			<Table responsive="md" hover bordered className="table-striped">

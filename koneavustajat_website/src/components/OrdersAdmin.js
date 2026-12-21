@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useLocation  } from "react-router-dom";
 import { ListGroup, Col } from "react-bootstrap";
 import {
@@ -16,58 +16,33 @@ import {
 import { FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAngleLeft, FaAngleRight } from "react-icons/fa";
 import { useAuth, useError } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
+import { useSearch } from "../utils/SearchUtils";
+import SearchRenderer from "./SearchRenderer";
 
 const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updateDynamicData }) => {
 	const renderContent = useRenderContent();
 	const { displayError } = useError();
 	const { currentUser } = useAuth();
-	const { state } = useLocation();
+	const { state, key: navigationKey } = useLocation();
 
-	const [orders, setOrders] = useState([]);
 	const [selectedOrder, setSelectedOrder] = useState(null);
-	const [totalPages, setTotalPages] = useState(0);
-	const [page, setPage] = useState(1);
 	const [currentOperation, setCurrentOperation] = useState("");
 	const [formFields, setFormFields] = useState({});
-	const [searchToggle, setSearchToggle] = useState(false);
-	const [searchActive, setSearchActive] = useState(false);
-	const [searchKey, setSearchKey] = useState("OrderID");
-	const [searchTerm, setSearchTerm] = useState({});
-	const [catchState, setCatchState] = useState(state?.usersOrders || null);
 	const [orderBy, setOrderBy] = useState([]);
+	const search = useSearch({
+		type: "orders",
+		navigationKey,
+		initialSearch: state?.usersOrders
+			? { key: "CustomerID", value: state.usersOrders }
+			: null,
+		orderBy,
+		fetchDynamicData,
+		fetchSearchData,
+		fetchDataAmount
+	});
+
+	const { data: orders, page, setPage, totalPages, refresh: refreshData } = search;
 	
-
-	// Function to fetch data and set orders state
-	const fetchData = async () => {
-		try {
-			const data = await fetchDynamicData(page, "admin/orders", null, orderBy);
-			await handlePagination();
-			setOrders(data);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
-	const fetchSearchState = async () => {
-		try {
-			const data = await fetchSearchData({ CustomerID: catchState }, "admin/orders", orderBy);
-			setOrders(data);
-			setTotalPages(1);
-			setPage(1);
-			//displayError(`Found ${data.length} orders belonging to customer ${usersOrders}.`, "success");
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
-	const handlePagination = async () => {
-		try {
-			const dataCount = await fetchDataAmount("orders");
-			setTotalPages(dataCount.index);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
 
 	const handlePageChange = (newPage) => {
 		setPage(newPage);
@@ -85,33 +60,6 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 		setPage(pageNum);
 	};
 
-	useEffect(() => {
-		if (!catchState) {
-			fetchData();
-		}
-	}, []);
-
-	useEffect(() => {
-		console.log(orderBy);
-	}, [orderBy]);
-
-	useEffect(() => {
-		if (catchState) {
-			setSearchKey("CustomerID");
-			setSearchTerm({CustomerID: catchState});
-			setSearchToggle(true);
-			setSearchActive(true);
-			fetchSearchState();
-		}
-		if (!searchActive && !catchState) {
-			fetchData();
-		}
-		if (searchActive && orderBy) {
-			reFetchSearchTermData();
-		}
-	}, [page, searchActive, catchState, orderBy]);
-
-
 	const handleSelectOrder = (order, operation) => {
 		setFormFields({});
 		setCurrentOperation(operation);
@@ -124,83 +72,6 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 		setCurrentOperation(null);
 		setSelectedOrder(null);
 		//setFormFields({});
-	};
-
-	const clearSearchTerm = async () => {
-		try {
-			setSearchActive(false);
-			if (catchState) setCatchState(null);
-			if (searchTerm) setSearchTerm({});
-			await fetchData();
-		} catch (error) {
-			displayError(error);
-		}
-	};
-	
-	const reFetchSearchTermData = async () => {
-		try {
-			const data = await fetchSearchData(searchTerm, "admin/orders", orderBy);
-
-			setSearchActive(true);
-			setOrders(data);
-			setTotalPages(1);
-			setPage(1);
-		} catch (error) {
-			displayError(error);
-		}
-	};
-
-	const fetchSearchTermData = async (event) => {
-		event.preventDefault();
-		try {
-			if (!searchToggle) {
-				displayError("Search is not active!");
-				return;
-			}
-			
-			if (!searchTerm || Object.keys(searchTerm).length === 0) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-
-			const emptyCheck = Object.entries(searchTerm).every(([key, value]) => key === "inverted" || key === "strict" || value == null || String(value).trim() === "");
-			if (emptyCheck) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-			
-			const data = await fetchSearchData(searchTerm, "admin/orders", orderBy);
-			
-			if (!data || data.length === 0) {
-				displayError("No data found using this search term!");
-				return;
-			}
-
-			setSearchActive(true);
-			setOrders(data);
-			setTotalPages(1);
-			setPage(1);
-			displayError(`Found ${data.length} items from the search.`, "success");
-
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
-
-	const handleSearchKey = (value) => {
-		setSearchKey(value);
-	};
-
-	const handleSearchTerm = (event) => {
-		setSearchTerm((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.type === "checkbox" ? event.target.checked : event.target.value
-		}));
-	};
-
-	const handleSearchRendering = () => {
-		setSearchToggle(searchToggle === true ? false : true);
 	};
 
 	const handleOrderBy = (column) => {
@@ -246,7 +117,7 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 				displayError("No valid operation for submission");
 			}
 			if (success) {
-				await fetchData();
+				refreshData();
 				closeForm();
 			}
 		} catch (error) {
@@ -299,112 +170,6 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 			address.State,
 			address.Country
 		].filter(Boolean).join(", ");
-	};
-
-	const searchButton = () => {
-		return (
-			<>
-				<Button onClick={() => handleSearchRendering()}>{renderContent("ordersadmin.search.toggle", "Toggle search")}</Button>
-				<Button onClick={() => clearSearchTerm()}  disabled={Object.entries(searchTerm).length === 0}>{renderContent("ordersadmin.search.clear", "Clear search")}</Button>
-			</>
-		)
-	}
-
-	const renderSearch = () => {
-		if (searchToggle && orders) {
-			return (
-			<div className="searchForm">
-				<Form
-					className="bg-opaque"
-					onSubmit={fetchSearchTermData}
-					style={{ width: "400px" }}
-				>
-					<Dropdown>
-						<Dropdown.Toggle variant="success" id="dropdown-basic">
-							{searchKey || "Choose search type"}
-						</Dropdown.Toggle>
-
-						<Dropdown.Menu>
-							{Object.keys(orders[0] || {}).map((key) => (
-								<Dropdown.Item
-									key={key}
-									onClick={() => handleSearchKey(key)}>
-									{key}
-
-								</Dropdown.Item>
-							))}
-						</Dropdown.Menu>
-					</Dropdown>
-					{renderSearchInput(searchKey)}
-					<Button style={{ width: "40%" }} type="submit">
-						Search
-					</Button>
-					<Button style={{ width: "40%" }} onClick={() => clearSearchTerm()} disabled={!searchToggle}>
-					Clear
-					</Button>
-				</Form>
-				<br />
-			</div>
-			)
-		}
-	}
-	
-	const renderSearchInput = (key) => {
-		if (!key) return;
-		return (
-			<>
-				<Form.Group className="mb-3">
-					<Form.Label>{key}</Form.Label>
-					<Form.Control 
-					type="text" 
-					id={key}
-					name={key} 
-					value={searchTerm[key] || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label="Strict search"
-						name="strict"
-						onChange={handleSearchTerm}
-						id="strict"
-						checked={Boolean(searchTerm.strict)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label="Inverted search"
-						name="inverted"
-						onChange={handleSearchTerm}
-						id="inverted"
-						checked={Boolean(searchTerm.inverted)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("ordersadmin.label.max_total_price", "Max total price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMax"
-					name="priceMax"
-					value={searchTerm.priceMax || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("ordersadmin.label.min_total_price", "Min total price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMin"
-					name="priceMin"
-					value={searchTerm.priceMin || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-			</>
-		);
 	};
 
 	const renderPagination = () => {
@@ -631,8 +396,7 @@ const OrdersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updat
 		<div>
 				
 			{renderBasedOnOrder()}
-			{searchButton()}
-			{renderSearch()}
+			<SearchRenderer search={search} />
 			{renderOrderModification()}
 			{renderPagination()}
 			<h1>{renderContent("ordersadmin.title.manage", "Manage Orders")}</h1>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ListGroup, Col } from "react-bootstrap";
 import {
@@ -17,6 +17,8 @@ import {
 import { useAuth, useError } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
 import { FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAngleLeft, FaAngleRight } from "react-icons/fa";
+import { useSearch } from "../utils/SearchUtils";
+import SearchRenderer from "./SearchRenderer";
 
 const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, updateDynamicData, postDynamicData }) => {
 	const renderContent = useRenderContent();
@@ -24,17 +26,19 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 	const { currentUser, handleUserChange } = useAuth();
 	const navigate = useNavigate();
 
-	const [users, setUsers] = useState([]);
 	const [selectedUser, setSelectedUser] = useState([]);
-	const [totalPages, setTotalPages] = useState(0);
-	const [page, setPage] = useState(1);
 	const [currentOperation, setCurrentOperation] = useState("");
 	const [formFields, setFormFields] = useState({});
-	const [searchToggle, setSearchToggle] = useState(false);
-	const [searchActive, setSearchActive] = useState(false);
-	const [searchKey, setSearchKey] = useState("UserID");
-	const [searchTerm, setSearchTerm] = useState({});
 	const [orderBy, setOrderBy] = useState([]);
+	const search = useSearch({
+		type: "users",
+		orderBy,
+		fetchDynamicData,
+		fetchSearchData,
+		fetchDataAmount
+	});
+
+	const { data: users, page, setPage, totalPages, refresh: refreshData } = search;
 	const [isLoading, setIsLoading] = useState(false);
 	const [EmailValid, setEmailValid] = useState(false);
 	const [isManagingTokens, setIsManagingTokens] = useState(false);
@@ -57,39 +61,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		5: renderContent("usersadmin.status.pending_admin_approval", "Pending admin approval (invitation)")
 	};
 
-	// Function to fetch data and set users state
-	const fetchData = async () => {
-		try {
-			const data = await fetchDynamicData(page, "admin/users", null, orderBy);
-			await handlePagination();
-			setUsers(data);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
-	const reFetchSearchTermData = async () => {
-		try {
-			const data = await fetchSearchData(searchTerm, "admin/users", orderBy);
-
-			setSearchActive(true);
-			setUsers(data);
-			setTotalPages(1);
-			setPage(1);
-		} catch (error) {
-			displayError(error);
-		}
-	};
-
-	const handlePagination = async () => {
-		try {
-			const dataCount = await fetchDataAmount("users");
-			setTotalPages(dataCount.index);
-		} catch (error) {
-			displayError(error.message || error);
-		}
-	};
-
 	const handlePageChange = (newPage) => {
 		setPage(newPage);
 	};
@@ -105,20 +76,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		}
 		setPage(pageNum);
 	};
-
-	// Use useEffect to fetch data on component mount
-	useEffect(() => {
-		fetchData();
-	}, []);
-
-	useEffect(() => {
-		if (!searchActive) {
-			fetchData();
-		}
-		if (searchActive && orderBy) {
-			reFetchSearchTermData();
-		}
-	}, [page, searchActive, orderBy]);
 
 	const handleSubmit = async (event) => {
 		event.preventDefault();
@@ -153,7 +110,7 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 					navigate("/signin");
 					return;
 				}
-				await fetchData();
+				refreshData();
 				displayError(successMessage, "success");
 				closeForm();
 			}
@@ -192,16 +149,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		//setFormFields({});
 	};
 
-	const clearSearchTerm = async () => {
-		try {
-			setSearchActive(false);
-			if (searchTerm) setSearchTerm({});
-			await fetchData();
-		} catch (error) {
-			displayError(error);
-		}
-	};
-
 	const handleOrderBy = (column) => {
 		setOrderBy((prevFields) => {
 			const exists = prevFields.find((item) => item.column === column);
@@ -231,60 +178,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 			}			
 		}
 		return "";
-	};
-
-
-	const handleSearchKey = (value) => {
-		setSearchKey(value);
-	};
-
-	const handleSearchTerm = (event) => {
-		setSearchTerm((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.type === "checkbox" ? event.target.checked : event.target.value
-		}));
-	};
-
-	const handleSearchRendering = () => {
-		setSearchToggle(searchToggle === true ? false : true);
-	};
-
-	const fetchSearchTermData = async (event) => {
-		event.preventDefault();
-		try {
-			if (!searchToggle) {
-				displayError("Search is not active!");
-				return;
-			}
-			
-			if (!searchTerm || Object.keys(searchTerm).length === 0) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-
-			const emptyCheck = Object.entries(searchTerm).every(([key, value]) => key === "inverted" || key === "strict" || value == null || String(value).trim() === "");
-			if (emptyCheck) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-			
-			const data = await fetchSearchData(searchTerm, "admin/users", orderBy);
-			
-			if (!data || data.length === 0) {
-				displayError("No data found using this search term!");
-				return;
-			}
-
-			setSearchActive(true);
-			setUsers(data);
-			setTotalPages(1);
-			setPage(1);
-			displayError(`Found ${data.length} items from the search.`, "success");
-
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
 	};
 
 	const handleInputChange = (event) => {
@@ -613,93 +506,6 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		);
 	};
 
-	const searchButton = () => {
-		return (
-			<>
-				<Button onClick={() => handleSearchRendering()}>{renderContent("usersadmin.search.toggle", "Toggle search")}</Button>
-				<Button onClick={() => clearSearchTerm()}  disabled={Object.entries(searchTerm).length === 0}>{renderContent("usersadmin.search.clear", "Clear search")}</Button>
-			</>
-		)
-	}
-
-	const renderSearch = () => {
-		if (searchToggle && users) {
-			return (
-			<div className="searchForm">
-				<Form
-					className="bg-opaque"
-					onSubmit={fetchSearchTermData}
-					style={{ width: "400px" }}
-				>
-					<Dropdown>
-						<Dropdown.Toggle variant="success" id="dropdown-basic">
-							{searchKey || "Choose search type"}
-						</Dropdown.Toggle>
-
-						<Dropdown.Menu>
-							{Object.keys(users[0] || {}).map((key) => (
-								<Dropdown.Item
-									key={key}
-									onClick={() => handleSearchKey(key)}>
-									{key}
-
-								</Dropdown.Item>
-							))}
-						</Dropdown.Menu>
-					</Dropdown>
-					{renderSearchInput(searchKey)}
-					<Button style={{ width: "40%" }} type="submit">
-						Search
-					</Button>
-					<Button style={{ width: "40%" }} onClick={() => clearSearchTerm()} disabled={!searchToggle}>
-					Clear
-					</Button>
-				</Form>
-				<br />
-			</div>
-			)
-		}
-	}
-	
-	const renderSearchInput = (key) => {
-		if (!key) return;
-		return (
-			<>
-				<Form.Group className="mb-3">
-					<Form.Label>{key}</Form.Label>
-					<Form.Control 
-					type="text" 
-					id={key}
-					name={key} 
-					value={searchTerm[key] || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label="Strict search"
-						name="strict"
-						onChange={handleSearchTerm}
-						id="strict"
-						checked={Boolean(searchTerm.strict)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label="Inverted search"
-						name="inverted"
-						onChange={handleSearchTerm}
-						id="inverted"
-						checked={Boolean(searchTerm.inverted)}
-					/>
-				</Form.Group>
-			</>
-		);
-	};
-
-
 	const renderTooltip = (props) => (
 		<Tooltip id="button-tooltip" {...props}>
 			Password must be at least 9 characters long, include 1 capital letter, and 1 number.
@@ -859,8 +665,13 @@ const UsersAdmin = ({ fetchDynamicData, fetchDataAmount, fetchSearchData, update
 		<div>
 			{renderBasedOnUser()}
 			{renderOtherButtons()}
-			{searchButton()}
-			{renderSearch()}
+			<SearchRenderer
+				search={search}
+				selectOptions={{
+					RoleID: roleMap,
+					StatusID: statusMap
+				}}
+			/>			
 			{renderAddUserForm()}
 			{renderTokenManagement()}
 			{renderConfirmation()}

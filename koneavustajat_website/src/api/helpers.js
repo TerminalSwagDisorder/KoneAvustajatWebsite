@@ -127,11 +127,13 @@ export const buildQuery = async (correctSearchTerms, itemsBool, page = null) => 
     }
 
     const params = new URLSearchParams();
-    for (const term in correctSearchTerms) {
-        if (term !== "page" && correctSearchTerms[term] !== "" && correctSearchTerms[term] !== null && correctSearchTerms[term]) {
-            params.append(term, correctSearchTerms[term]);
-        }
-    }
+	for (const term in correctSearchTerms) {
+		const value = correctSearchTerms[term];
+
+		if (term !== "page" && value !== "" && value !== null && value !== undefined && value !== false) {
+			params.append(term, value);
+		}
+	}
 
     if (page !== null) {
         params.append("page", page);

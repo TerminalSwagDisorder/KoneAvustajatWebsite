@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, Container, Table, Form, CloseButton, Dropdown, Alert } from "react-bootstrap";
 import { CiDesktopMouse1 } from "react-icons/ci";
@@ -8,6 +8,8 @@ import { addToCompletedBuild, removeFromCompletedBuild, clearCompletedBuild } fr
 import { useAuth, useError } from "../utils/Contexts";
 import { FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAngleLeft, FaAngleRight } from "react-icons/fa";
 import { useRenderContent } from "../utils/ContentUtils";
+import { useSearch } from "../utils/SearchUtils";
+import SearchRenderer from "./SearchRenderer";
 
 const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, updateDynamicData, fetchSearchData, deleteDynamicData }) => {
 	const renderContent = useRenderContent();
@@ -23,21 +25,19 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 		Available: "",
 		AdditionalDetails: ""
 	};
-	const [parts, setParts] = useState([]);
-	const [partName, setPartName] = useState({
-		key: "",
-		value: ""
-	});
-	const [totalPages, setTotalPages] = useState(0);
-	const [page, setPage] = useState(1);
 	const [selectedPart, setSelectedPart] = useState("");
 	const [currentOperation, setCurrentOperation] = useState("");
 	const [formFields, setFormFields] = useState(formFieldsDefault);
-	const [searchToggle, setSearchToggle] = useState(false);
-	const [searchActive, setSearchActive] = useState(false);
-	const [searchKey, setSearchKey] = useState("ID");
-	const [searchTerm, setSearchTerm] = useState({});
 	const [orderBy, setOrderBy] = useState([]);
+	const search = useSearch({
+		type: "inventory",
+		orderBy,
+		fetchDynamicData,
+		fetchSearchData,
+		fetchDataAmount
+	});
+
+	const { data: parts, page, setPage, totalPages, refresh: refreshData } = search;
 	const shoppingCart = useSelector((state) => state.shoppingCart.shoppingCart);
 	const completedBuild = useSelector((state) => state.wizard.completedBuild);
 	const dispatch = useDispatch();
@@ -64,41 +64,6 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 		8: "storage"
 	};
 
-	const partNameMapping = {
-		chassis: "Chassis",
-		cpu: "Cpu",
-		cpu_cooler: "Cpu cooler",
-		gpu: "Gpu",
-		memory: "Memory",
-		motherboard: "Motherboard",
-		psu: "Psu",
-		storage: "Storage"
-	};
-
-	// On initial page load
-	useEffect(() => {
-		fetchData();
-
-	}, []);
-
-	useEffect(() => {
-		if (!searchActive) {
-			fetchData();
-		}
-		if (searchActive && orderBy) {
-			reFetchSearchTermData();
-		}
-	}, [page, searchActive, orderBy]);
-/*
-	useEffect(() => {
-		fetchData();
-		handlePagination();
-	}, [partName]);
-
-	useEffect(() => {
-		fetchParts(page, "inventory");     //Error????
-	}, [page]);
-*/
 	const formatString = str => str.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/^./, c => c.toUpperCase());
 
 	const handleAddToCart = (item) => {
@@ -125,11 +90,6 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 				table: "usedParts"
 			}
 		}));
-	};
-
-	const handlePagination = async () => {
-		const dataCount = await fetchDataAmount("part_inventory");
-		setTotalPages(dataCount.index);
 	};
 
 	const handlePageChange = (newPage) => {
@@ -160,100 +120,11 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 		setCurrentOperation(operation);
 	};
 
-	const fetchData = async () => {
-		try {
-			const data = await fetchDynamicData(page, "inventory", null, orderBy);
-			await handlePagination();
-			setParts(data);
-			//console.log(data);
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
-
-	const reFetchSearchTermData = async () => {
-		try {
-			const data = await fetchSearchData(searchTerm, "inventory", orderBy);
-
-			setSearchActive(true);
-			setParts(data);
-			setTotalPages(1);
-			setPage(1);
-		} catch (error) {
-			displayError(error);
-		}
-	};
-
-	const handleSearchKey = (value) => {
-		setSearchKey(value);
-	};
-	
-	const handleSearchTerm = (event) => {
-		setSearchTerm((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.type === "checkbox" ? event.target.checked : event.target.value
-		}));
-	};
-
-	const handleSearchRendering = () => {
-		setSearchToggle(searchToggle === true ? false : true);
-	};
-
 
 	const closeForm = () => {
 		setFormFields(formFieldsDefault);
 		setCurrentOperation(null);
 		setSelectedPart(null);
-	};
-
-	const fetchSearchTermData = async (event) => {
-		event.preventDefault();
-		try {
-			if (!searchToggle) {
-				displayError("Search is not active!");
-				return;
-			}
-
-			if (!searchTerm || Object.keys(searchTerm).length === 0) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-
-			const emptyCheck = Object.entries(searchTerm).every(([key, value]) => key === "inverted" || key === "strict" || value == null || String(value).trim() === "");
-			if (emptyCheck) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-			
-			const data = await fetchSearchData(searchTerm, "inventory", orderBy);
-			
-			if (!data || data.length === 0) {
-				displayError("No data found using this search term!");
-				return;
-			}
-
-			setSearchActive(true);
-			setParts(data);
-			setTotalPages(1);
-			setPage(1);
-			displayError(`Found ${data.length} items from the search.`, "success");
-
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
-
-	const clearSearchTerm = async () => {
-		try {
-			setSearchActive(false);
-			if (searchTerm) setSearchTerm({});
-			//setSearchToggle(false);
-			await fetchData();
-		} catch (error) {
-			displayError(error);
-		}
 	};
 
 	const handleOrderBy = (column) => {
@@ -317,21 +188,6 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 			setSelectedPart(selectedPart);
 		}
 	};
-	
-	const handleSubmit2 = async (event) => {
-		event.preventDefault();
-		try {
-			const success = await postDynamicData(formFields, "inventory/add");
-			if (success) {
-				await fetchData();
-				closeForm();
-				displayError("Item added successfully!", "success");
-			}
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
 
 	const handleSubmit = async (event) => {
 		event.preventDefault();
@@ -363,7 +219,7 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 					delete: "deleted"
 				};
 
-				await fetchData();
+				refreshData();
 				closeForm();
 				displayError(`Item ${operationMessages[currentOperation] || "invalid operation"} successfully!`, "success");
 			}
@@ -371,13 +227,6 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 			displayError(error);
 			console.error(error);
 		}
-	};
-	
-	const handlePartTypeChange = (event) => {
-		const selectedKey = event.target.value;
-		const selectedValue = partNameMapping[selectedKey] || {};							
-		handleSearchTerm(event);
-		setPartName({ key: selectedKey, value: selectedValue });
 	};
 
 	const renderAdditionalDetailsInput = (value) => (
@@ -544,161 +393,6 @@ const UsedPartsBrowse = ({ fetchDynamicData, fetchDataAmount, postDynamicData, u
 		
 	};
 
-	const searchButton = () => {
-		return (
-			<>
-				<Button onClick={() => handleSearchRendering()}>{renderContent("usedparts.search.togglesearch", "Toggle search")}</Button>
-				<Button onClick={() => clearSearchTerm()}  disabled={Object.entries(searchTerm).length === 0}>{renderContent("usedparts.search.clearsearch", "Clear search")}</Button>
-			</>
-		)
-	}
-
-	const renderSearch = () => {
-		// "strict", "priceMin", "priceMax", "priceRange", "inverted"
-		if (searchToggle && parts) {
-			//const searchTerms = Object.keys(parts[0]).map((key) => key);
-			return (
-			<div className="searchForm">
-				<Form
-					className="bg-opaque"
-					onSubmit={fetchSearchTermData}
-					style={{ width: "400px" }}
-				>
-					<Dropdown>
-						<Dropdown.Toggle variant="success" id="dropdown-basic">
-							{searchKey || renderContent("usedparts.search.nosearch", "Choose search type")}
-						</Dropdown.Toggle>
-
-						<Dropdown.Menu>
-							{Object.keys(parts[0] || {}).map((key) => (
-								<Dropdown.Item
-									key={key}
-									onClick={() => handleSearchKey(key)}>
-									{key}
-
-								</Dropdown.Item>
-							))}
-						</Dropdown.Menu>
-					</Dropdown>
-					{renderSearchInput(searchKey)}
-					<Button style={{ width: "40%" }} type="submit">
-						{renderContent("usedparts.search.searchsubmit", "Search")}
-					</Button>
-					<Button style={{ width: "40%" }} onClick={() => clearSearchTerm()} disabled={!searchToggle}>
-						{renderContent("usedparts.search.searchclear", "Clear")}
-					</Button>
-				</Form>
-				<br />
-			</div>
-			)
-		}
-	}
-	
-	const renderSearchInput = (key) => {
-		if (!key) return;
-		return (
-			<>
-
-				{key === "PartTypeID" ? (
-					<>
-						<br />
-						<Form.Select 
-							value={searchTerm.partName || ""}
-							name="partName"
-							onChange={handlePartTypeChange}>
-							<option value="">
-								None
-							</option>
-							{Object.keys(partNameMapping).map((k) => (
-								<option
-									key={k}
-									value={k}
-								>
-									{partNameMapping[k]}
-								</option>
-							))}
-						</Form.Select>
-						<br />
-						<br />
-					</>
-				) : (
-					<Form.Group className="mb-3">
-						<Form.Label>{key}</Form.Label>
-						<Form.Control 
-						type="text" 
-						id={key}
-						name={key} 
-						value={searchTerm[key] || ""} 
-						onChange={handleSearchTerm} 
-						/>
-					</Form.Group>
-
-				)}
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("usedparts.search.strictsearch", "Strict search")}
-						name="strict"
-						onChange={handleSearchTerm}
-						id="strict"
-						checked={Boolean(searchTerm.strict)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("usedparts.search.invertedsearch", "Inverted search")}
-						name="inverted"
-						onChange={handleSearchTerm}
-						id="inverted"
-						checked={Boolean(searchTerm.inverted)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("usedparts.search.maxprice", "Max price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMax"
-					name="priceMax"
-					value={searchTerm.priceMax || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("usedparts.search.minprice", "Min price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMin"
-					name="priceMin"
-					value={searchTerm.priceMin || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>Max available</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="availableMax"
-					name="availableMax"
-					value={searchTerm.availableMax || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>Min available</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="availableMin"
-					name="availableMin"
-					value={searchTerm.availableMin || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-			</>
-		);
-	};
-
-
 const renderAddForm = () => {
 	if (currentUser && currentUser.RoleID === 4 && currentOperation !== "add") {
 		return (
@@ -834,8 +528,7 @@ const renderAddForm = () => {
 		{renderPartModification()}
 		{renderPartDeletion()}
 		{renderAddForm()}
-		{searchButton()}
-		{renderSearch()}
+		<SearchRenderer search={search} selectOptions={{ PartTypeID: partTypeMapping }} />
 		{renderPagination()}
 		<Table responsive="md" hover bordered className="table-striped">
 			<thead>

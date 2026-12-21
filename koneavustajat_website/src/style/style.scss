@@ -774,6 +774,26 @@ button {
 	display: block;
 }
 
+.search-controls {
+	display: inline-flex;
+	justify-content: left;
+	.search-status-box {
+		text-align: left !important;
+		align-content: center;
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+	.active-search {
+		background-color: rgba(0, 255, 0, 0.15);
+	}
+	.no-data-search {
+		background-color: rgba(255, 0, 0, 0.15);
+	}
+	.default-search {
+		background-color: rgba(0, 0, 0, 0.15);
+	}
+}
+
 /* Extra small devices (phones, 320px) */
 @media only screen and (max-width: 320px) {
 	.profile-details {

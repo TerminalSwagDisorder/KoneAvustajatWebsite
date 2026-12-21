@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import {
 	Button,
@@ -19,38 +19,35 @@ import { addToCompletedBuild, removeFromCompletedBuild, clearCompletedBuild } fr
 import { useAuth, useError } from "../utils/Contexts";
 import { FaUserEdit, FaChevronUp, FaChevronDown, FaAngleDoubleLeft, FaAngleDoubleRight, FaAngleLeft, FaAngleRight } from "react-icons/fa";
 import { useRenderContent } from "../utils/ContentUtils";
+import { useSearch } from "../utils/SearchUtils";
+import SearchRenderer from "./SearchRenderer";
 
 const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamicData, deleteDynamicData, fetchSearchData }) => {
 	const renderContent = useRenderContent();
 	const { displayError } = useError();
 	const { currentUser } = useAuth();
-	const [parts, setParts] = useState([]);
 	const [partName, setPartName] = useState({
 		key: "cpu",
 		value: "Cpu"
 	});
-	const [totalPages, setTotalPages] = useState(0);
-	const [page, setPage] = useState(1);
 	const [selectedPart, setSelectedPart] = useState("");
 	const [inputValue, setInputValue] = useState("");
 	const [currentOperation, setCurrentOperation] = useState("");
 	const [formFields, setFormFields] = useState({});
-	const [searchToggle, setSearchToggle] = useState(false);
-	const [searchActive, setSearchActive] = useState(false);
-	const [searchKey, setSearchKey] = useState("ID");
-	const [searchTerm, setSearchTerm] = useState({});
 	const [orderBy, setOrderBy] = useState([]);
+	const search = useSearch({
+		type: "part",
+		partName: partName.key,
+		orderBy,
+		fetchDynamicData,
+		fetchSearchData,
+		fetchDataAmount
+	});
+
+	const { data: parts, page, setPage, totalPages, refresh: refreshData } = search;
 	const shoppingCart = useSelector((state) => state.shoppingCart.shoppingCart);
 	const completedBuild = useSelector((state) => state.wizard.completedBuild);
 	const dispatch = useDispatch();
-
-	useEffect(() => {
-		if (searchActive) {
-			reFetchSearchTermData();
-		} else {
-			fetchData();
-		}
-	}, [partName.key, page, searchActive, orderBy]);
 
 	const handleAddToCart = (item) => {
 		const newItem = {
@@ -84,11 +81,6 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 		window.scrollTo(0, 180);
 	};
 
-	const handlePagination = async () => {
-		const dataCount = await fetchDataAmount(partName.key);
-		setTotalPages(dataCount.index);
-	};
-
 	const handlePageChange = (newPage) => {
 		setPage(newPage);
 	};
@@ -106,44 +98,10 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 	};
 
 	const handlePartTypeChange = (value) => {
-		if (value.key === partName.key) {
-			return;
-		}
+		if (value.key === partName.key) return;
 
 		setPartName(value);
-		setPage(1);
-		setSearchActive(false);
-		setSearchTerm({});
-		setSearchKey("ID");
 		closeForm();
-	};
-
-	const handleSearchKey = (value) => {
-		setSearchKey(value);
-	};
-	
-	const handleSearchTerm = (event) => {
-		setSearchTerm((prevFields) => ({
-			...prevFields,
-			[event.target.name]: event.target.type === "checkbox" ? event.target.checked : event.target.value
-		}));
-	};
-
-	const handleSearchRendering = () => {
-		setSearchToggle(searchToggle === true ? false : true);
-	};
-
-	const fetchData = async () => {
-		try {
-			const data = await fetchDynamicData(page, "part", partName.key, orderBy);
-			await handlePagination();
-
-			setParts(data);
-			//console.log(data);
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
 	};
 
 	const handleSubmit = async (event) => {
@@ -158,7 +116,7 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 				displayError("No valid part operation for submission");
 			}
 			if (success) {
-				await fetchData();
+				refreshData();
 				closeForm();
 			}
 		} catch (error) {
@@ -196,70 +154,6 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 			}
 			setCurrentOperation("view");
 			setSelectedPart(selectedPart);
-		}
-	};
-
-	const fetchSearchTermData = async (event) => {
-		event.preventDefault();
-		try {
-			if (!searchToggle) {
-				displayError("Search is not active!");
-				return;
-			}
-			
-			if (!searchTerm || Object.keys(searchTerm).length === 0) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-
-			const emptyCheck = Object.entries(searchTerm).every(([key, value]) => key === "inverted" || key === "strict" || value == null || String(value).trim() === "");
-			if (emptyCheck) {
-				displayError("Search cannot be empty!");
-				return;
-			}
-			
-			searchTerm.partName = partName.key;
-			
-			const data = await fetchSearchData(searchTerm, "part", orderBy);
-			
-			if (!data || data.length === 0) {
-				displayError("No data found using this search term!");
-				return;
-			}
-
-			setSearchActive(true);
-			setParts(data);
-			setTotalPages(1);
-			setPage(1);
-			displayError(`Found ${data.length} items from the search.`, "success");
-
-		} catch (error) {
-			displayError(error);
-			console.error(error);
-		}
-	};
-
-	const clearSearchTerm = async () => {
-		try {
-			setSearchActive(false);
-			if (searchTerm) setSearchTerm({});
-			//setSearchToggle(false);
-			await fetchData();
-		} catch (error) {
-			displayError(error);
-		}
-	};
-	
-	const reFetchSearchTermData = async () => {
-		try {
-			const data = await fetchSearchData(searchTerm, "part", orderBy);
-
-			setSearchActive(true);
-			setParts(data);
-			setTotalPages(1);
-			setPage(1);
-		} catch (error) {
-			displayError(error);
 		}
 	};
 
@@ -546,115 +440,6 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 			);
 		}
 	}
-	
-	const searchButton = () => {
-		return (
-			<>
-				<Button onClick={() => handleSearchRendering()}>{renderContent("computerwizard/browse.search.togglesearch", "Toggle search")}</Button>
-				<Button onClick={() => clearSearchTerm()}  disabled={Object.entries(searchTerm).length === 0}>{renderContent("computerwizard/browse.search.clearsearch", "Clear search")}</Button>
-			</>
-		)
-	}
-
-	const renderSearch = () => {
-		// "strict", "priceMin", "priceMax", "priceRange", "inverted"
-		if (searchToggle && parts) {
-			//const searchTerms = Object.keys(parts[0]).map((key) => key);
-			return (
-			<div className="searchForm">
-				<Form
-					className="bg-opaque"
-					onSubmit={fetchSearchTermData}
-					style={{ width: "400px" }}
-				>
-					<Dropdown>
-						<Dropdown.Toggle variant="success" id="dropdown-basic">
-							{searchKey || renderContent("computerwizard/browse.search.nosearch", "Choose search type")}
-						</Dropdown.Toggle>
-
-						<Dropdown.Menu>
-							{Object.keys(parts[0] || {}).map((key) => (
-								<Dropdown.Item
-									key={key}
-									onClick={() => handleSearchKey(key)}>
-									{key}
-
-								</Dropdown.Item>
-							))}
-						</Dropdown.Menu>
-					</Dropdown>
-					{renderSearchInput(searchKey)}
-					<Button style={{ width: "40%" }} type="submit">
-						{renderContent("computerwizard/browse.search.searchsubmit", "Search")}
-					</Button>
-					<Button style={{ width: "40%" }} onClick={() => clearSearchTerm()} disabled={!searchToggle}>
-						{renderContent("computerwizard/browse.search.searchclear", "Clear")}
-					</Button>
-				</Form>
-				<br />
-			</div>
-			)
-		}
-	}
-	
-	const renderSearchInput = (key) => {
-		if (!key) return;
-		return (
-			<>
-				<Form.Group className="mb-3">
-					<Form.Label>{key}</Form.Label>
-					<Form.Control 
-					type="text" 
-					id={key}
-					name={key} 
-					value={searchTerm[key] || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("computerwizard/browse.search.strictsearch", "Strict search")}
-						name="strict"
-						onChange={handleSearchTerm}
-						id="strict"
-						checked={Boolean(searchTerm.strict)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Check
-						type="checkbox"
-						label={renderContent("computerwizard/browse.search.invertedsearch", "Inverted search")}
-						name="inverted"
-						onChange={handleSearchTerm}
-						id="inverted"
-						checked={Boolean(searchTerm.inverted)}
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("computerwizard/browse.search.maxprice", "Max price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMax"
-					name="priceMax"
-					value={searchTerm.priceMax || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-				<Form.Group className="mb-3">
-					<Form.Label>{renderContent("computerwizard/browse.search.minprice", "Min price")}</Form.Label>
-					<Form.Control 
-					type="number" 
-					id="priceMin"
-					name="priceMin"
-					value={searchTerm.priceMin || ""} 
-					onChange={handleSearchTerm} 
-					/>
-				</Form.Group>
-			</>
-		);
-	};
-
 
 	return (
 		<div>
@@ -663,8 +448,7 @@ const ComputerWizardBrowse = ({ fetchDynamicData, fetchDataAmount, updateDynamic
 			{renderBasedOnPart()}
 			{renderPartModification()}
 			{renderPartDeletion()}
-			{searchButton()}
-			{renderSearch()}
+			<SearchRenderer search={search} />
 			{renderPagination()}
 			<Table responsive="md" hover bordered className="table-striped">
 				<thead>

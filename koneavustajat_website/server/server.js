@@ -5826,11 +5826,11 @@ app.get("/api/part", routePagination, routeOrderBy, tableValidator(partNameSchem
 
 	let searchQuery = " WHERE 1=1";
 
-	if (searchTerms.priceMin) {
+	if (searchTerms.priceMin !== undefined) {
 		searchQuery += " AND Price >= ?";
 		sqlParams.push(searchTerms.priceMin);
 	}
-	if (searchTerms.priceMax) {
+	if (searchTerms.priceMax !== undefined) {
 		searchQuery += " AND Price <= ?";
 		sqlParams.push(searchTerms.priceMax);
 	}
@@ -5846,8 +5846,8 @@ app.get("/api/part", routePagination, routeOrderBy, tableValidator(partNameSchem
 	}
 
 	const ignoreColumns = ["orderBy", "strict", "priceMin", "priceMax", "priceRange", "inverted"];
-	if (searchTerms.priceMin || searchTerms.priceMax || searchTerms.priceRange) {
-		ignoreColumns.push("price");
+	if ( searchTerms.priceMin !== undefined || searchTerms.priceMax !== undefined || searchTerms.priceRange) {
+		ignoreColumns.push("Price");
 	}
 	for (let [column, value] of Object.entries(searchTerms)) {
 		if (!ignoreColumns.includes(column)) {
@@ -6017,12 +6017,12 @@ app.get("/api/inventory", routePagination, routeOrderBy, tableSearch("inventory"
 		searchTerms.PartTypeID = partTypeMapping[partName];
 	}
 	
-	if (searchTerms.priceMin) {
+	if (searchTerms.priceMin !== undefined) {
 		searchQuery += " AND Price >= ?";
 		sqlParams.push(searchTerms.priceMin);
 	}
 
-	if (searchTerms.priceMax) {
+	if (searchTerms.priceMax !== undefined) {
 		searchQuery += " AND Price <= ?";
 		sqlParams.push(searchTerms.priceMax);
 	}
@@ -6033,12 +6033,12 @@ app.get("/api/inventory", routePagination, routeOrderBy, tableSearch("inventory"
 		sqlParams.push(minPrice, maxPrice);
 	}
 
-	if (searchTerms.availableMin) {
+	if (searchTerms.availableMin !== undefined) {
 		searchQuery += " AND Available >= ?";
 		sqlParams.push(searchTerms.availableMin);
 	}
 
-	if (searchTerms.availableMax) {
+	if (searchTerms.availableMax !== undefined) {
 		searchQuery += " AND Available <= ?";
 		sqlParams.push(searchTerms.availableMax);
 	}
@@ -6054,8 +6054,8 @@ app.get("/api/inventory", routePagination, routeOrderBy, tableSearch("inventory"
 	}
 
 	const ignoreColumns = ["orderBy", "strict", "priceMin", "priceMax", "priceRange", "inverted", "availableMin", "availableMax", "availableRange"];
-	if (searchTerms.priceMin || searchTerms.priceMax || searchTerms.priceRange) {
-		ignoreColumns.push("price");
+	if ( searchTerms.priceMin !== undefined || searchTerms.priceMax !== undefined || searchTerms.priceRange) {
+		ignoreColumns.push("Price");
 	}
 	for (let [column, value] of Object.entries(searchTerms)) {
 		if (!ignoreColumns.includes(column)) {
@@ -7671,11 +7671,11 @@ app.get("/api/admin/orders", authenticateAdmin, routePagination, routeOrderBy, t
 		notOperator = searchTerms.strict === true ? "!" : "NOT ";
 	}
 
-	if (searchTerms.priceMin) {
+	if (searchTerms.priceMin !== undefined) {
 		searchQuery += " AND TotalPrice >= ?";
 		sqlParams.push(searchTerms.priceMin);
 	}
-	if (searchTerms.priceMax) {
+	if (searchTerms.priceMax !== undefined) {
 		searchQuery += " AND TotalPrice <= ?";
 		sqlParams.push(searchTerms.priceMax);
 	}
@@ -7687,7 +7687,7 @@ app.get("/api/admin/orders", authenticateAdmin, routePagination, routeOrderBy, t
 	}
 	const ignoreColumns = ["orderBy", "strict", "priceMin", "priceMax", "priceRange", "inverted"];
 
-	if (searchTerms.priceMin || searchTerms.priceMax || searchTerms.priceRange) {
+	if ( searchTerms.priceMin !== undefined || searchTerms.priceMax !== undefined || searchTerms.priceRange) {
 		ignoreColumns.push("TotalPrice");
 	}
 
