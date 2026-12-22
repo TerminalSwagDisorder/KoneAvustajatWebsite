@@ -29,11 +29,13 @@ const SearchRenderer = ({ search, selectOptions = {} }) => {
 	const searchStatus = search.loading ? "loading-search" : (search.data.length === 0 ? "no-data-search" : ( search.searchActive ? "active-search" : "default-search"));
 	return (
 		<>
-			<div className="search-controls" aria-live="polite">
-				<div style={{ display:"none" }}>
-				{search.loading
-					? (<p>Loading...</p>)
-					: search.searchActive && `${search.data.length} ${text("results", "result(s)")}`}
+			<div className="search-controls">
+				<div className="visually-hidden" role="status" aria-live="polite">
+					{search.loading
+						? text("loading", "Loading...")
+						: search.searchActive
+							? `${search.data.length} ${text("results", "result(s)")}`
+							: ""}
 				</div>
 				<Button type="button" onClick={search.toggle}>{text("toggle", "Toggle search")}</Button>
 				<Button type="button" onClick={search.clear} disabled={!search.canClear}>{text("clear", "Clear search")}</Button>
