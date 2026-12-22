@@ -156,15 +156,25 @@ export const useSearch = ({
 
 	const changeField = (key) => {
 		if (!fields.includes(key) || key === searchState.key) return;
-		const retainedKeys = [...config.filters, "strict", "inverted"];
 
-		setSearchState((previous) => ({
-			...previous,
-			key,
-			draft: Object.fromEntries(Object.entries(previous.draft).filter(([name]) => retainedKeys.includes(name))),
-			applied: null,
-			page: 1
-		}));
+		const retainedKeys = [...config.filters, "strict", "inverted"];
+		const keepFilters = (terms) => Object.fromEntries(
+			Object.entries(terms || {}).filter(([name]) => retainedKeys.includes(name))
+		);
+
+		setSearchState((previous) => {
+			const appliedFilters = keepFilters(previous.applied);
+
+			return {
+				...previous,
+				key,
+				draft: keepFilters(previous.draft),
+				applied: config.filters.some((name) => hasValue(appliedFilters[name]))
+					? appliedFilters
+					: null,
+				page: 1
+			};
+		});
 	};
 
 	const changeTerm = (event) => {
@@ -192,7 +202,12 @@ export const useSearch = ({
 			return;
 		}
 
-		setSearchState((previous) => ({ ...previous, applied: terms, page: 1 }));
+		setSearchState((previous) => ({
+			...previous,
+			draft: terms,
+			applied: { ...terms },
+			page: 1
+		}));
 	};
 
 	const clear = () => {
@@ -211,6 +226,8 @@ export const useSearch = ({
 		searchTerm: searchState.draft,
 		searchToggle: searchState.visible,
 		searchActive: applied !== null,
-		canClear: applied !== null || Object.keys(searchState.draft).length > 0
+		canClear: applied !== null || Object.values(searchState.draft).some(
+			(value) => hasValue(value) && value !== false
+		)
 	};
 };
