@@ -20,10 +20,11 @@ Stage 2 - High priority (changes first, then additions):
 Stage 3 - Remaining work (changes first, then additions):
 -Change users.Activated to statuses, check af/gps flow x
 -Disallow admins to change their status x
--Centralize shared search logic and UI; preserve page-specific filters and clear obsolete search state when the search field or context changes (part search is most up-to-date, probably use that)
--For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table, maybe use "employee" table and convention for it (may be converted to "business"), look into how to do it) (alternatively, just leave businesses out. Discuss about this, which way to go)
--Set up custom confirmation prompts (use in eg. computerwizard/wizard)
+-Centralize shared search logic and UI; preserve page-specific filters and clear obsolete search state when the search field or context changes (part search is most up-to-date, probably use that) x
+-For b2b, add order-level business info: ordering for a business, business name, Y-tunnus and separate business billing address (store in orders or a related table, maybe use "employee" table and convention for it (may be converted to "business"), look into how to do it) (alternatively, just leave businesses out. Discuss about this, which way to go) (skip for now, see optionals)
+-Set up custom confirmation prompts (use in eg. computerwizard/wizard) x
 -Add contact & about us pages
+-defer B2B ordering and include the notice/link in the contact-page task
 -Set up CMS texts -> finish EN/FI texts, fix route/identifier loading, finish renderContent coverage
 
 
@@ -49,6 +50,7 @@ Optional - Later, after stages 1-5:
 -Separate server functions from server routes (optional, later)
 -Redis caching (optional, later)
 -Externalize some functions (handleInputChange, handleSubmit, fetchData etc) (optional, later)
+-Proper b2b (after launch, if enough demand) 
 
 
 Rendercontent checklist (Stage 3):
