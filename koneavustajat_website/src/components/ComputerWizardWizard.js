@@ -1,14 +1,15 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { addToWizard, removeFromWizard, clearWizard, addToCompletedBuild } from "../redux/wizardSlice";
 import { Form, Button, InputGroup, Dropdown, DropdownButton, Container, Row, Col, Image, CloseButton, ListGroup, Alert, Spinner } from "react-bootstrap";
 import { FaChevronDown, FaChevronUp } from "react-icons/fa";
-import { useError } from "../utils/Contexts";
+import { useError, useConfirmation } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
 
 const ComputerWizardWizard = ({ wizardAlgorithm }) => {
 	const renderContent = useRenderContent();
 	const { displayError } = useError();
+	const { displayConfirmation } = useConfirmation();
 	const [currentOperation, setCurrentOperation] = useState("wizard");
 	const [formFields, setFormFields] = useState({
 		price: 0,
@@ -39,6 +40,15 @@ const ComputerWizardWizard = ({ wizardAlgorithm }) => {
 	const completedBuild = useSelector((state) => state.wizard.completedBuild);
     const dispatch = useDispatch();
 
+	const confirmationControllerRef = useRef(null);
+
+	useEffect(() => {
+		const controller = new AbortController();
+		confirmationControllerRef.current = controller;
+
+		return () => controller.abort();
+	}, [formFields, wizard, completedBuild, currentOperation]);
+
     const wizardItems = Object.values(wizard);
     const wizardEntries = Object.entries(wizard);
     const completedBuildItems = Object.values(completedBuild);
@@ -64,35 +74,28 @@ const ComputerWizardWizard = ({ wizardAlgorithm }) => {
 
 	};
 
-    const handleAddToCompletedBuild = () => {
-		if (window.confirm(renderContent("computerwizard/wizard.prompt.confirmation", "Are you sure, this will overwrite your existing build!")) == false) {
-			return false;
-		} 
-		console.log("wizardEntries", wizardEntries);
-		console.log("wizardEntries", wizardEntries[0][1]);
+	const handleAddToCompletedBuild = async (wizardKey) => {
+		const selectedBuild = wizard[wizardKey];
+		if (!selectedBuild) return;
+
+		const controller = confirmationControllerRef.current;
+		const confirmed = await displayConfirmation(
+			renderContent("computerwizard/wizard.prompt.confirmation", "Are you sure, this will overwrite your existing build!"),
+			{
+				confirmText: renderContent("computerwizard/wizard.prompt.addtobuild", "Add to build"),
+				signal: controller.signal
+			}
+		);
+		if (!confirmed || controller.signal.aborted) return;
 
 		const modifiedWizardEntries = Object.fromEntries(
-			Object.entries(wizardEntries[0][1]).filter(
-				([, entry]) => !entry.ShortReason
-			)
+			Object.entries(selectedBuild).filter(([, entry]) => !entry.ShortReason)
 		);
 
-        const newItem = {
-            build: modifiedWizardEntries,
-            table: "wizardBuild",
-        };
-        dispatch(addToCompletedBuild(newItem));
-    };
-	
-	const fetchRandomizedBuild = async (formFields) => {
-		if (window.confirm(renderContent("computerwizard/wizard.prompt.confirmation", "Are you sure, this will overwrite your existing build!")) == false) {
-			return false;
-		} 
-		const randomBuild = await wizardAlgorithm(formFields);
-		if (randomBuild) {
-			return randomBuild;
-		}
-		return false;
+		dispatch(addToCompletedBuild({
+			build: modifiedWizardEntries,
+			table: "wizardBuild"
+		}));
 	};
 
 	const handleWizardBuild = (randomBuild) => {
@@ -174,10 +177,20 @@ const ComputerWizardWizard = ({ wizardAlgorithm }) => {
 			otherColor: formFields.colorPreference === "other" ? formFields.otherColor : ""
 		};
 
+		const controller = confirmationControllerRef.current;
+		const confirmed = await displayConfirmation(
+			renderContent("computerwizard/wizard.prompt.generateconfirmation", "Generate a new build? This will replace any existing wizard result."),
+			{
+				confirmText: renderContent("computerwizard/wizard.prompt.generate", "Generate build"),
+				signal: controller.signal
+			}
+		);
+		if (!confirmed || controller.signal.aborted) return;
+
 		setIsLoadingBuild(true);
 
 		try {
-			const fetchBuild = await fetchRandomizedBuild(dataToSubmit);
+			const fetchBuild = await wizardAlgorithm(dataToSubmit);
 
 			if (fetchBuild) {
 				handleWizardBuild(fetchBuild);

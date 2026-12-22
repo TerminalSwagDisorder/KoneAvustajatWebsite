@@ -27,6 +27,7 @@ import UsedPartsModify from './components/UsedPartsModify';
 import ShoppingCart from './components/ShoppingCart';
 import ContentManagementModal from './components/ContentManagementModal';
 import ErrorModule from './components/ErrorModule';
+import ConfirmationModule from "./components/ConfirmationModule";
 import PasswordReset from './components/PasswordReset';
 import PasswordForgot from './components/PasswordForgot';
 import {
@@ -53,7 +54,12 @@ import {
 	downloadFile,
 	activateAccount
 } from "./api/api";
-import { ContentProvider, ModalProvider, useAuth, useError, PaymentProvider, ErrorProvider } from "./utils/Contexts";
+import {
+	ContentProvider,
+	ModalProvider,
+	useAuth,
+	PaymentProvider
+} from "./utils/Contexts";
 import { ProtectedRoute } from "./utils/AuthUtils";
 import { useSelector, useDispatch } from "react-redux";
 import { PaymentUtil } from "./utils/PaymentUtil";
@@ -93,6 +99,7 @@ function App() {
 						<div className="App">
 						<NavBar handleSignout={handleSignout} /> 
 						<ErrorModule />
+						<ConfirmationModule />
 						{currentUser?.isAdmin && (
 							<ContentManagementModal fetchWholeContent={fetchWholeContent} fetchContentIdentifiers={fetchContentIdentifiers} addContent={addContent} updateContent={updateContent} />
 						)}

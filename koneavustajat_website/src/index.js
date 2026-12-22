@@ -7,7 +7,7 @@ import { store, persistor } from "./redux/store";
 import { PersistGate } from "redux-persist/integration/react";
 import reportWebVitals from "./reportWebVitals";
 import "bootstrap/dist/css/bootstrap.min.css";
-import { AuthProvider, ThemeProvider, LanguageProvider, ErrorProvider } from "./utils/Contexts";
+import { AuthProvider, ThemeProvider, LanguageProvider, ErrorProvider, ConfirmationProvider } from "./utils/Contexts";
 
 const root = ReactDOM.createRoot(document.getElementById("root"));
 root.render(
@@ -17,9 +17,11 @@ root.render(
 			  <ThemeProvider>
 				  <LanguageProvider>
 						<ErrorProvider>
-							<AuthProvider>
-								<App />
-							</AuthProvider>
+							<ConfirmationProvider>
+								<AuthProvider>
+									<App />
+								</AuthProvider>
+							</ConfirmationProvider>
 						</ErrorProvider>
 					</LanguageProvider>
 				</ThemeProvider>
@@ -34,4 +36,4 @@ root.render(
 // If you want to start measuring performance in your app, pass a function
 // to log results (for example: reportWebVitals(console.log))
 // or send to an analytics endpoint. Learn more: https://bit.ly/CRA-vitals
-reportWebVitals();
+// reportWebVitals();

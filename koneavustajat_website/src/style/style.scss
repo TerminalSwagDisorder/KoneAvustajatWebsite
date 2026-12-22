@@ -519,6 +519,68 @@ $dark_user_select_button: #697ef5;
 			margin: 0;
 		}
 	}
+
+	.confirmation-module {
+		--confirmation-top: clamp(5rem, 12dvh, 8rem);
+
+		position: fixed;
+		top: var(--confirmation-top);
+		left: 50%;
+		right: auto;
+		bottom: auto;
+		transform: translateX(-50%);
+		max-height: calc(100dvh - var(--confirmation-top) - 1rem);
+		z-index: 1060;
+		width: 26rem;
+		max-width: calc(100vw - 2rem);
+		overflow-y: auto;
+		padding: 1.25rem;
+		background: $forms;
+		color: $logo_icons;
+		border: 1px solid $click_button;
+		border-top-width: 4px;
+		border-radius: 0.6rem;
+		box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.3);
+		text-align: left;
+		animation: confirmation-enter 160ms ease-out;
+
+		h2 {
+			font-size: 1.15rem;
+			margin-bottom: 0.75rem;
+		}
+
+		p {
+			margin-bottom: 1rem;
+			overflow-wrap: anywhere;
+		}
+
+		.confirmation-actions {
+			display: flex;
+			justify-content: flex-end;
+			flex-wrap: wrap;
+			gap: 0.75rem;
+		}
+
+		.btn {
+			width: auto;
+			margin: 0 !important;
+			padding: 0.65rem 1rem !important;
+		}
+
+		.confirmation-cancel {
+			color: inherit;
+			border-color: currentColor;
+		}
+
+		.btn:focus-visible {
+			outline: 3px solid $logo_icons;
+			outline-offset: 3px;
+		}
+
+		@media (prefers-reduced-motion: reduce) {
+			animation: none;
+		}
+	}
 	
 } // End of mixin
 
@@ -791,6 +853,17 @@ button {
 	}
 	.default-search {
 		background-color: rgba(0, 0, 0, 0.15);
+	}
+}
+
+@keyframes confirmation-enter {
+	from {
+		opacity: 0;
+		transform: translate(-50%, -0.5rem);
+	}
+	to {
+		opacity: 1;
+		transform: translate(-50%, 0);
 	}
 }
 

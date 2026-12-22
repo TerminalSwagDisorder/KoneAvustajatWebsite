@@ -10,6 +10,7 @@ const ModalContext = createContext();
 const AuthContext = createContext();
 const PaymentContext = createContext();
 const ErrorContext = createContext();
+const ConfirmationContext = createContext();
 
 export const useTheme = () => useContext(ThemeContext);
 export const useLanguage = () => useContext(LanguageContext);
@@ -18,6 +19,7 @@ export const useModal = () => useContext(ModalContext);
 export const useAuth = () => useContext(AuthContext);
 export const usePayment = () => useContext(PaymentContext);
 export const useError = () => useContext(ErrorContext);
+export const useConfirmation = () => useContext(ConfirmationContext);
 
 export const AuthProvider = ({ children }) => {
 	const [currentUser, setCurrentUser] = useState(null);
@@ -261,5 +263,64 @@ export const ErrorProvider = ({ children }) => {
 		<ErrorContext.Provider value={{ errorContent, type, displayError, clearError }}>
 			{children}
 		</ErrorContext.Provider>
+	);
+};
+
+export const ConfirmationProvider = ({ children }) => {
+	const [confirmation, setConfirmation] = useState(null);
+	const pendingConfirmationRef = useRef(null);
+	const confirmationIdRef = useRef(0);
+
+	const resolveConfirmation = useCallback((accepted, id) => {
+		const pending = pendingConfirmationRef.current;
+		if (!pending || (id !== undefined && pending.id !== id)) return;
+
+		pendingConfirmationRef.current = null;
+		pending.cleanup();
+		setConfirmation(null);
+		pending.resolve(accepted === true);
+	}, []);
+
+	const displayConfirmation = useCallback((content, options = {}) => {
+		const { signal } = options;
+		if (signal?.aborted) return Promise.resolve(false);
+
+		resolveConfirmation(false);
+
+		return new Promise((resolve) => {
+			const id = ++confirmationIdRef.current;
+			const onAbort = () => resolveConfirmation(false, id);
+
+			pendingConfirmationRef.current = {
+				id,
+				resolve,
+				cleanup: () => signal?.removeEventListener("abort", onAbort)
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+
+			setConfirmation({
+				id,
+				content,
+				title: options.title,
+				confirmText: options.confirmText,
+				cancelText: options.cancelText
+			});
+		});
+	}, [resolveConfirmation]);
+
+
+	useEffect(() => {
+		return () => {
+			const pending = pendingConfirmationRef.current;
+			pendingConfirmationRef.current = null;
+			pending?.cleanup();
+			pending?.resolve(false);
+		};
+	}, []);
+
+	return (
+		<ConfirmationContext.Provider value={{ confirmation, displayConfirmation, resolveConfirmation }}>
+			{children}
+		</ConfirmationContext.Provider>
 	);
 };
