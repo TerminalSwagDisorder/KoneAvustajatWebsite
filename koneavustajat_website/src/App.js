@@ -30,6 +30,8 @@ import ErrorModule from './components/ErrorModule';
 import ConfirmationModule from "./components/ConfirmationModule";
 import PasswordReset from './components/PasswordReset';
 import PasswordForgot from './components/PasswordForgot';
+import Contact from "./components/Contact";
+import About from "./components/About";
 import {
 	fetchUsers,
 	fetchDynamicData,
@@ -105,6 +107,8 @@ function App() {
 						)}
 						<Routes>
 							<Route path="/" element={<Home />} />
+							<Route path="/contact" element={<Contact />} />
+							<Route path="/about" element={<About />} />
 							<Route path="/activate" element={<ProtectedRoute unloggedOnly><Activate activateAccount={activateAccount} /></ProtectedRoute>} />
 							<Route path="/invited-user" element={<ProtectedRoute unloggedOnly><InvitedUser activateAccount={activateAccount} /></ProtectedRoute>} />
 							<Route path="/forgot-password" element={<ProtectedRoute unloggedOnly><PasswordForgot postDynamicData={postDynamicData} /></ProtectedRoute>} />

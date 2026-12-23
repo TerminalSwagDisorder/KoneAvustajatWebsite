@@ -265,6 +265,18 @@ const NavBar = ({ handleSignout }) => {
 							className={location.pathname === "/usedparts" ? "active-navbar-link" : "navbar-link"}>
 							{renderContent("nav.menu.used_parts", "Used parts")}
 						</Nav.Link>
+						<Nav.Link
+							as={Link}
+							to="/about"
+							className={location.pathname === "/about" ? "active-navbar-link" : "navbar-link"}>
+							{renderContent("nav.menu.about", "About us")}
+						</Nav.Link>
+						<Nav.Link
+							as={Link}
+							to="/contact"
+							className={location.pathname === "/contact" ? "active-navbar-link" : "navbar-link"}>
+							{renderContent("nav.menu.contact", "Contact us")}
+						</Nav.Link>
 					</Nav>
 					<Nav className="ml-auto">{userNavbar()}</Nav>
 					<Nav className="ml-auto">{shoppingCartNavbar()}</Nav>
