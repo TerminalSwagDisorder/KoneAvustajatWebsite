@@ -26,6 +26,7 @@ const Redis = require("ioredis");
 const { Client } = require("@opensearch-project/opensearch");
 const { RedisStore } = require("connect-redis");
 const { pipeline } = require("node:stream/promises");
+const createOrderTermsService = require("./orderTerms");
 
 
 // User authentication exports
@@ -1128,6 +1129,9 @@ const orderSchema = Joi.object({
 	BillingAddress: checkoutAddressSchema.optional(),
 	SaveShippingAddress: Joi.boolean().default(false),
 	SaveBillingAddress: Joi.boolean().default(false),
+	TermsAccepted: Joi.boolean().valid(true).required(),
+	TermsVersion: Joi.string().pattern(/^[a-f0-9]{64}$/).required(),
+	TermsLanguage: Joi.string().valid("fi", "en").required(),
 	currentPassword: Joi.string().allow("").optional().trim()
 		.pattern(/^(?=.*[A-Z])(?=.*\d)[\w!@#$%^&*()_\-+=\[\]{}:;"'<>,.?\/]{9,}$/)
 		.messages({
@@ -3584,7 +3588,24 @@ const attachOrderAddresses = async (orders, queryable = promisePool) => {
 };
 
 const attachOrderDetails = async (orders, queryable = promisePool) => {
-	return attachOrderAddresses(await attachOrderItems(orders, queryable), queryable);
+	const details = await attachOrderAddresses(
+		await attachOrderItems(orders, queryable),
+		queryable
+	);
+
+	if (!details.length) return details;
+
+	const [rows] = await queryable.query(
+		"SELECT OrderID FROM order_terms WHERE OrderID IN (?)",
+		[details.map((order) => order.OrderID)]
+	);
+
+	const termsOrderIds = new Set(rows.map((row) => row.OrderID));
+
+	return details.map((order) => ({
+		...order,
+		HasTerms: termsOrderIds.has(order.OrderID)
+	}));
 };
 
 const generateReceiptId = (customerID) => {
@@ -3595,7 +3616,7 @@ const generateReceiptId = (customerID) => {
 	const hashedUserId = crypto.createHash("sha256").update(customerID.toString()).digest("hex").slice(0, 8);
 
 	const currentDate = new Date();
-	const formattedDate = currentDate.toLocaleDateString("en-GB").replace(/\//g, "");
+	const formattedDate = currentDate.toLocaleDateString("fi-FI").replace(/\//g, "");
 
 	const randomChars = Math.random().toString(36).substring(2, 6).toUpperCase();
 	
@@ -3604,7 +3625,8 @@ const generateReceiptId = (customerID) => {
 };
 
 
-const generateReceipt = async (result, customer, items, calculatedPrice) => {
+// const generateReceipt = async (result, customer, items, calculatedPrice) => {
+const generateReceipt = async (result, customer, items, calculatedPrice, termsRecord = null) => {
 	const fonts = {
 		Roboto: {
 			normal: path.resolve(__dirname, "../fonts/Roboto/Roboto-Regular.ttf"), // Point to the actual TTF file
@@ -3706,7 +3728,7 @@ const generateReceipt = async (result, customer, items, calculatedPrice) => {
 		pageMargins: [40, 60, 40, 60],
 		content: [
 			{
-				text: "Kuitti",
+				text: isPaid ? "Kuitti" : "Tilausvahvistus",
 				style: "header",
 				alignment: "center"
 			},
@@ -3732,7 +3754,8 @@ const generateReceipt = async (result, customer, items, calculatedPrice) => {
 			{
 				text: [
 					{ text: "Kuittinumero:", bold: true }, ` ${result.ReceiptID}\n`,
-					{ text: "Luomispäivämäärä:", bold: true }, ` ${new Date().toLocaleDateString()}\n\n`
+					{ text: "Kuitin luomispäivämäärä:", bold: true }, ` ${new Date().toLocaleDateString("fi-FI")}\n`,
+					{ text: "Tilauspäivämäärä:", bold: true }, ` ${new Date(result.OrderDate).toLocaleDateString("fi-FI")}\n\n`
 				],
 				style: "body"
 			},
@@ -3777,6 +3800,34 @@ const generateReceipt = async (result, customer, items, calculatedPrice) => {
 				color: "#b00020",
 				margin: [0, 10, 0, 10]
 			}] : []),
+		...(termsRecord ? [
+			{
+				text: `Tilaus- ja palveluehdot, versio ${termsRecord.TermsVersion.slice(0, 12)}`,
+				style: "listHeader",
+				margin: [0, 15, 0, 5]
+			},
+			{
+				text: "Tilauskohtaiset ehdot, takuutiedot ja peruuttamislomake toimitetaan erillisenä sähköpostiliitteenä. Voit ladata ehdot myös profiilisi tilaustiedoista.",
+				style: "body"
+			},
+			{
+				text: "Tilausta koskevat tiedot ja ehdot",
+				link: new URL("/profile", frontendUrl).href,
+				color: "blue",
+				margin: [0, 5, 0, 5]
+			},
+			{
+				text: "Yhteystiedot ja asiakaspalvelu",
+				link: new URL("/contact", frontendUrl).href,
+				color: "blue"
+			},
+			{
+				text: "Nykyiset tilaus- ja palveluehdot",
+				link: new URL("/terms", frontendUrl).href,
+				color: "blue",
+				margin: [0, 5, 0, 0]
+			}
+		] : [
 			{ text: "Takuuehdot:", style: "subheader", pageBreak: "before" },
 			{ text: "Myönnämme:", style: "listHeader" },
 			{
@@ -3937,6 +3988,7 @@ const generateReceipt = async (result, customer, items, calculatedPrice) => {
 					"Tämä kuitti toimii virallisena ostotodistuksena ja takuuehtojen vahvistuksena. Säilyttäkää kuitti turvallisessa paikassa.\n\n"
 				]
 			},
+		]),
 		],
 		styles: {
 			header: {
@@ -4009,9 +4061,13 @@ const generateOrderReceipt = async (orderId) => {
 	const connection = await promisePool.getConnection();
 
 	try {
+		await connection.query(
+			"UPDATE order_terms SET ReadyAt = COALESCE(ReadyAt, NOW()) WHERE OrderID = ?",
+			[orderId]
+		);
+
 		await connection.beginTransaction();
 
-		// Serialize receipt generation and read the latest stored payment status.
 		const [[order]] = await connection.query(
 			"SELECT * FROM orders WHERE OrderID = ? FOR UPDATE",
 			[orderId]
@@ -4028,15 +4084,22 @@ const generateOrderReceipt = async (orderId) => {
 		if (!customer) throw new Error("Customer not found");
 
 		const [receiptOrder] = await attachOrderDetails([order], connection);
+		const termsRecord = await orderTerms.getForOrder(orderId, connection);
+
 		const receiptPath = await generateReceipt(
 			receiptOrder,
 			customer,
 			receiptOrder.Items,
-			receiptOrder.TotalPrice
+			receiptOrder.TotalPrice,
+			termsRecord
 		);
 
 		await connection.commit();
-		return { receiptPath, PaymentStatus: receiptOrder.PaymentStatus };
+
+		return {
+			receiptPath,
+			PaymentStatus: receiptOrder.PaymentStatus
+		};
 	} catch (error) {
 		await connection.rollback();
 		throw error;
@@ -4152,18 +4215,20 @@ const redactAccountLinks = (value) => {
 	);
 };
 
-const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
+// const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
+const sendEmail = async (from, to, subject, text, html = "", toUser = null, attachments = []) => {	
 	try {
 		if (html) {
 			html = xss(html, emailXssOptions); // Some sanitization just in case
 		}
 
 		const mailOptions = {
-			from: `"KoneAvustajat ${from}"`,
-			to: to,
-			subject: subject,
-			text: text,
-			html: html
+			from: { name: "KoneAvustajat", address: from },
+			to,
+			subject,
+			text,
+			html,
+			attachments
 		};
 
 		const emailQuery = "INSERT INTO email_transactions (EmailTypeID, ToUserID, ToEmail, FromEmail, Subject, Text, Content) VALUES (?, ?, ?, ?, ?, ?, ?)";
@@ -4180,6 +4245,15 @@ const sendEmail = async (from, to, subject, text, html = "", toUser = null) => {
 		throw new Error(`Error sending email: ${error.message ? error.message : error}`, { cause: "EMAIL_NOT_SENT" });
 	}
 };
+
+const orderTerms = createOrderTermsService({
+	pool: promisePool,
+	PdfPrinter,
+	sendEmail,
+	generateOrderReceipt,
+	companyEmail,
+	frontendUrl
+});
 
 const generateToken = (length = 32) => {
 	const token = crypto.randomBytes(length).toString("hex");
@@ -6252,12 +6326,51 @@ app.get("/api/orders/:id", authenticateSession, idValidator, authorizeOrder(true
 	}
 });
 
+app.get("/api/order-terms", async (req, res) => {
+	const language = req.query.language || "fi";
+
+	if (!["fi", "en"].includes(language)) {
+		return res.status(400).json({ message: "Unsupported terms language" });
+	}
+
+	try {
+		res.set("Cache-Control", "no-store");
+		return res.json(await orderTerms.getCurrent(language));
+	} catch (error) {
+		console.error("Could not load order terms:", error);
+		return res.status(500).json({ message: "Could not load order terms" });
+	}
+});
+
+app.get("/api/profile/terms/:id/download", rateLimitRoute(downloadRateLimiter), authenticateSession, idValidator, authorizeOrder(), async (req, res) => {
+	try {
+		const record = await orderTerms.getForOrder(req.order.OrderID);
+
+		if (!record) {
+			return res.status(404).json({
+				message: "No saved terms exist for this older order"
+			});
+		}
+
+		const pdf = await orderTerms.createPdf(record);
+
+		res.set("Cache-Control", "no-store");
+		res.attachment(`ehdot_${record.ReceiptID}.pdf`);
+		return res.type("application/pdf").send(pdf);
+	} catch (error) {
+		console.error("Terms download failed:", error);
+		return res.status(500).json({
+			message: "Could not download order terms"
+		});
+	}
+});
+
 app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authenticateSession, formFieldsValidator(orderSchema), async (req, res) => {
 	console.log("API add order accessed");
 	
 	const userId = req.user.UserID;
 	// const { TotalPrice, Items, OrderOnly, AddressMode } = req.validatedForm;
-	const { TotalPrice, Items, OrderOnly, AddressMode, ShippingAddress, BillingAddress, SaveShippingAddress, SaveBillingAddress, currentPassword } = req.validatedForm;
+	const { TotalPrice, Items, OrderOnly, AddressMode, ShippingAddress, BillingAddress, SaveShippingAddress, SaveBillingAddress, currentPassword, TermsVersion, TermsLanguage } = req.validatedForm;
 
 	let connection;
 	let paymentIntent;
@@ -6281,6 +6394,14 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 			if (!await bcrypt.compare(currentPassword, req.user.Password)) {
 				return res.status(403).json({ message: "Current password is incorrect" });
 			}
+		}
+
+		const termsDocument = await orderTerms.getCurrent(TermsLanguage);
+
+		if (termsDocument.Version !== TermsVersion) {
+			return res.status(409).json({
+				message: "The terms have changed. Reload and review them before placing the order."
+			});
 		}
 
 		const orderItems = await processItems(Items);
@@ -6339,6 +6460,8 @@ app.post("/api/orders/add", rateLimitRoute(dataManipulationRateLimiter), authent
 	);
 
 		await insertOrderItems(connection, result.insertId, orderItems);
+
+		await orderTerms.save(connection, result.insertId, termsDocument, req.user);
 
 		let profileAddresses;
 		if (SaveShippingAddress || SaveBillingAddress) {
@@ -7860,6 +7983,15 @@ app.get("/api/admin/email-transactions", authenticateAdmin, routePagination, rou
 	}
 });
 
+const sendPendingOrderConfirmations = () => {
+	orderTerms.sendPending().catch((error) => {
+		console.error("Order confirmation queue failed:", error);
+	});
+};
+
+const orderConfirmationTimer = setInterval(sendPendingOrderConfirmations, 60000);
+orderConfirmationTimer.unref();
+
 ////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////
@@ -7868,4 +8000,5 @@ app.listen(port, () => {
 	console.log(`Server is running on port ${port}`);
 	checkApiHealth();
 	checkRedisError();
+	sendPendingOrderConfirmations();
 });

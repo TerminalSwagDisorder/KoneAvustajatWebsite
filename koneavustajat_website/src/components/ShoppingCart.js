@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
-import { Container, Button, Image, CloseButton, ListGroup, Form } from "react-bootstrap";
+import { Container, Button, Image, CloseButton, ListGroup, Form, Modal } from "react-bootstrap";
 import {
 	addToShoppingCart,
 	removeFromShoppingCart,
@@ -11,6 +11,8 @@ import PaymentForm from "./PaymentForm.js";
 import { usePayment, useError, useAuth } from "../utils/Contexts";
 import { useRenderContent } from "../utils/ContentUtils";
 import { useNavigate, Link } from "react-router-dom";
+import { useOrderTerms } from "../utils/TermsUtils";
+import { TermsContent } from "./Terms";
 
 const emptyCheckoutAddress = () => ({
 	Street: "",
@@ -74,6 +76,23 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 	const [addressesLoading, setAddressesLoading] = useState(true);
 	const [submitting, setSubmitting] = useState(false);
 	const addressFormRef = useRef(null);
+	const {
+		document: termsDocument,
+		loading: termsLoading,
+		error: termsError,
+		reload: reloadTerms
+	} = useOrderTerms();
+
+	const [acceptedTermsVersion, setAcceptedTermsVersion] = useState("");
+	const [showTerms, setShowTerms] = useState(false);
+
+	const termsAccepted = Boolean(
+		termsDocument && acceptedTermsVersion === termsDocument.Version
+	);
+
+	useEffect(() => {
+		setAcceptedTermsVersion("");
+	}, [customerUserId]);
 
 	useEffect(() => {
 		let active = true;
@@ -116,8 +135,16 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 		: formFields.BillingSource === "manual" ? formFields.BillingAddress : savedBilling;
 
 	const addressControlsDisabled = submitting || showPaymentForm || showConfirmOrder;
-	const checkoutDisabled = isLoading || !customerUserId || addressesLoading || addresses === null
-		|| !shippingAddress || !billingAddress || addressControlsDisabled;
+
+	const checkoutDisabled =
+		isLoading ||
+		!customerUserId ||
+		addressesLoading ||
+		addresses === null ||
+		!shippingAddress ||
+		!billingAddress ||
+		addressControlsDisabled ||
+		!termsAccepted;
 
 	const changeAddressSource = (field, value) => {
 		setFormFields((previous) => ({
@@ -234,7 +261,10 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 				...addressData,
 				TotalPrice: totalPrice,
 				Items: allCurrentItems,
-				OrderOnly: payment === "nopayment"
+				OrderOnly: payment === "nopayment",
+				TermsAccepted: termsAccepted,
+				TermsVersion: termsDocument.Version,
+				TermsLanguage: termsDocument.Language
 			}, "orders/add");
 
 			if (paymentData && paymentData.clientSecret && paymentData.id) {
@@ -261,6 +291,8 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 				throw new Error("Could not initiate payment. No client secret received!");
 			}
 		} catch (error) {
+			setAcceptedTermsVersion("");
+			reloadTerms();
 			displayError(error);
 			console.error(error);
 		} finally {
@@ -583,13 +615,15 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 				{renderContent("shoppingcart.button.clear_cart", "Clear Cart")}
 			</Button>
 			{renderAddressSelection()}
+			{renderShoppingCartItems()}
+			
 			{allCurrentItems && (
 				 <>
 				<Button className="user-select-button" onClick={() => handleSubmit("payment")} disabled={checkoutDisabled}>
-					{renderContent("shoppingcart.button.proceed", "Proceed with order")}
+					{renderContent("shoppingcart.button.proceed", "Place order and pay")}
 				</Button>
 				<Button className="user-select-button" onClick={() => handleSubmit("nopayment")} disabled={checkoutDisabled}>
-					{renderContent("shoppingcart.button.proceed_nopay", "Proceed with order without paying")}
+					{renderContent("shoppingcart.button.proceed_nopay", "Place order, pay later")}
 				</Button>
 				</>
 			)}
@@ -614,7 +648,6 @@ const ShoppingCart = ({ fetchDynamicData, postDynamicData, updateDynamicData }) 
 			<br />
 			<br />
 			<br />
-			{renderShoppingCartItems()}
 			
 		</div>
 	);

@@ -2,16 +2,23 @@ import React, { useEffect, useState } from "react";
 import { useLanguage, useContent } from "./Contexts";
 import { fetchContent } from "../api/api";
 
-export const useRenderContent = () => {
+export const useRenderContent = (resolvedContent = null) => {
 	const { language } = useLanguage();
 	const { content, overridenContent } = useContent();
+
 	const renderContent = (identifier, fallback = "Content could not be loaded") => {
+		if (resolvedContent !== null) {
+			return resolvedContent[identifier] || fallback;
+		}
+
 		if (content && content[identifier]) {
 			return content[identifier][language || "en"] || fallback;
 		}
+
 		if (overridenContent && overridenContent[identifier]) {
 			return overridenContent[identifier][language || "en"] || fallback;
 		}
+
 		return fallback;
 	};
 

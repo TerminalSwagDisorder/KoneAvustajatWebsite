@@ -482,6 +482,15 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 							</Button>
 						)}
 						
+						{currentOrder[0]?.HasTerms && (
+							<Button
+								type="button"
+								variant="primary"
+								onClick={downloadOrderTerms}>
+								{renderContent("profile.button.download_terms", "Download order terms")}
+							</Button>
+						)}
+						
 					</Form>
 				</div>
 					{showPaymentForm && clientSecret && (
@@ -636,6 +645,21 @@ const Profile = ({ handleCredentialChange, handleSignout, fetchDynamicData, upda
 			displayError(error);
 		}
 	}
+	
+	const downloadOrderTerms = async () => {
+		try {
+			if (!currentOrder[0]?.HasTerms) {
+				throw new Error("No saved terms exist for this order");
+			}
+
+			await downloadFile(
+				`profile/terms/${currentOrder[0].OrderID}/download`,
+				`ehdot_${currentOrder[0].ReceiptID}.pdf`
+			);
+		} catch (error) {
+			displayError(error);
+		}
+	};
 
 	// Function for when the user submits the sign in form
 	const handleSubmit = async (event) => {

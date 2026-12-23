@@ -32,6 +32,8 @@ import PasswordReset from './components/PasswordReset';
 import PasswordForgot from './components/PasswordForgot';
 import Contact from "./components/Contact";
 import About from "./components/About";
+import Terms from "./components/Terms";
+import Footer from "./components/Footer";
 import {
 	fetchUsers,
 	fetchDynamicData,
@@ -109,6 +111,7 @@ function App() {
 							<Route path="/" element={<Home />} />
 							<Route path="/contact" element={<Contact />} />
 							<Route path="/about" element={<About />} />
+							<Route path="/terms" element={<Terms />} />
 							<Route path="/activate" element={<ProtectedRoute unloggedOnly><Activate activateAccount={activateAccount} /></ProtectedRoute>} />
 							<Route path="/invited-user" element={<ProtectedRoute unloggedOnly><InvitedUser activateAccount={activateAccount} /></ProtectedRoute>} />
 							<Route path="/forgot-password" element={<ProtectedRoute unloggedOnly><PasswordForgot postDynamicData={postDynamicData} /></ProtectedRoute>} />
@@ -135,6 +138,7 @@ function App() {
 										<Route path="shoppingcart" element={<ShoppingCart fetchDynamicData={fetchDynamicData} postDynamicData={postDynamicData} updateDynamicData={updateDynamicData} />} />
 								)}
 						</Routes>
+						<Footer />
 						</div>
 					</PaymentProvider>
 				</PaymentUtil>

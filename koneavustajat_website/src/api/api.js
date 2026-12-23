@@ -761,3 +761,18 @@ export const activateAccount = async (activationToken, invite = false, formField
 		handleError(error.message || error);
 	}
 };
+
+export const fetchOrderTerms = async (language, signal) => {
+	try {
+		const response = await fetch(`${apiUrl}/api/order-terms?language=${encodeURIComponent(language)}`, {
+			credentials: "include",
+			cache: "no-store",
+			signal
+		});
+
+		await checkRes(response);
+		return response.json();
+	} catch (error) {
+		handleError(error.message || error);
+	}
+};
